@@ -119,6 +119,7 @@ func TestErrorsHTTP_Auth_InvalidCredentials(t *testing.T) {
 // GET /api/users/:id handler with a non-existent ID.
 func TestErrorsHTTP_Users_NotFound(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/999999", nil)
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	resp, err := request(req)
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -137,6 +138,7 @@ func TestErrorsHTTP_Users_NotFound(t *testing.T) {
 // TestErrorsHTTP_Users_InvalidID — EBADREQUEST (400). Non-numeric path param.
 func TestErrorsHTTP_Users_InvalidID(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/not-a-number", nil)
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	resp, err := request(req)
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -175,6 +177,7 @@ func TestErrorsHTTP_Plans_AuthRequired(t *testing.T) {
 // established in PLAN-02. Guards against accidental shape drift (V-09).
 func TestErrorsHTTP_ResponseShape_Stable(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/not-a-number", nil)
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	resp, err := request(req)
 	if err != nil {
 		t.Fatalf("request: %v", err)

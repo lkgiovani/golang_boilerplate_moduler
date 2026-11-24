@@ -135,14 +135,16 @@ HTTP Request
 
 | Metodo | Path | Descricao |
 |---|---|---|
-| `POST` | `/api/users` | Cria usuario |
-| `GET` | `/api/users/:id` | Busca usuario por ID |
+| `GET` | `/api/users/me` | Perfil do usuario autenticado |
+| `PUT` | `/api/users/me` | Atualiza o proprio perfil |
+| `POST` | `/api/users` | Cria usuario (admin) |
+| `GET` | `/api/users/:id` | Busca usuario por ID (admin) |
 
 ---
 
 ## Database Schema
 
-9 migrations Flyway:
+10 migrations Flyway:
 
 | Migration | Tabela | Descricao |
 |---|---|---|
@@ -155,6 +157,7 @@ HTTP Request
 | V7 | — | Colunas de data de `security` passam a `TIMESTAMPTZ` |
 | V8 | — | Colunas `stripe_*` renomeadas para `gateway_*` + `gateway_name` |
 | V9 | `billing_customers` | Customer de cada usuario em cada gateway (sai de `users`) |
+| V10 | — | `subscriptions.gateway_checkout_session_id`: liga a assinatura a sessao de checkout |
 
 ---
 

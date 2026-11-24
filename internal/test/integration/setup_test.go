@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -313,4 +314,22 @@ func promoteToAdmin(t *testing.T, userID int64) {
 	if _, err := db.Exec("UPDATE users SET admin = true WHERE id = $1", userID); err != nil {
 		t.Fatalf("promote admin: %v", err)
 	}
+}
+
+var (
+	sharedAdminOnce   sync.Once
+	sharedAdminAccess string
+)
+
+// sharedAdminToken returns an admin access token for tests that only need
+// "some administrator". The token stays valid after the users table is
+// truncated, so it is created once.
+func sharedAdminToken(t *testing.T) string {
+	t.Helper()
+	sharedAdminOnce.Do(func() {
+		reg := registerUser(t, "Shared Admin", "shared-admin@example.com", "password123")
+		promoteToAdmin(t, reg.User.ID)
+		sharedAdminAccess = loginUser(t, "shared-admin@example.com", "password123").TokenPair.AccessToken
+	})
+	return sharedAdminAccess
 }

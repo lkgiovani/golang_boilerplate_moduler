@@ -15,6 +15,7 @@ func TestCreateUser_Success(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "/api/users",
 		bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 
 	resp, err := request(req)
 	if err != nil {
@@ -54,6 +55,7 @@ func TestCreateUser_DuplicateEmail(t *testing.T) {
 		req, _ := http.NewRequest(http.MethodPost, "/api/users",
 			bytes.NewBufferString(body))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 		resp, err := request(req)
 		if err != nil {
 			t.Fatalf("request %d: %v", i, err)
@@ -73,6 +75,7 @@ func TestCreateUser_MissingFields(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodPost, "/api/users",
 		bytes.NewBufferString(`{}`))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 
 	resp, err := request(req)
 	if err != nil {
@@ -91,6 +94,7 @@ func TestGetUser_Success(t *testing.T) {
 	createReq, _ := http.NewRequest(http.MethodPost, "/api/users",
 		bytes.NewBufferString(`{"name":"Ana","email":"ana@example.com"}`))
 	createReq.Header.Set("Content-Type", "application/json")
+	createReq.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	createResp, err := request(createReq)
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -104,6 +108,7 @@ func TestGetUser_Success(t *testing.T) {
 	createResp.Body.Close()
 
 	getReq, _ := http.NewRequest(http.MethodGet, fmt.Sprintf("/api/users/%d", created.ID), nil)
+	getReq.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	getResp, err := request(getReq)
 	if err != nil {
 		t.Fatalf("get: %v", err)
@@ -133,6 +138,7 @@ func TestGetUser_Success(t *testing.T) {
 
 func TestGetUser_NotFound(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/999999", nil)
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	resp, err := request(req)
 	if err != nil {
 		t.Fatalf("request: %v", err)
@@ -154,6 +160,7 @@ func TestGetUser_NotFound(t *testing.T) {
 
 func TestGetUser_InvalidID(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/not-a-number", nil)
+	req.Header.Set("Authorization", "Bearer "+sharedAdminToken(t))
 	resp, err := request(req)
 	if err != nil {
 		t.Fatalf("request: %v", err)
