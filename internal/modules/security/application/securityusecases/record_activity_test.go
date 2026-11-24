@@ -7,20 +7,9 @@ import (
 
 	"golang_boilerplate_module/internal/modules/security/securitydomain"
 	"golang_boilerplate_module/internal/modules/security/securitydomain/securityrepo"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/providers/providerstest"
 )
-
-// --- no-op logger ---
-
-type noopLogger struct{}
-
-func (n *noopLogger) Info(string, ...any)                                  {}
-func (n *noopLogger) Warn(string, ...any)                                  {}
-func (n *noopLogger) Error(string, ...any)                                 {}
-func (n *noopLogger) Debug(string, ...any)                                 {}
-func (n *noopLogger) With(...any) providers.LoggerProvider                 { return n }
-func (n *noopLogger) WithContext(context.Context) providers.LoggerProvider { return n }
-func (n *noopLogger) Sync() error                                          { return nil }
 
 // --- mock repo ---
 
@@ -38,9 +27,6 @@ func (m *mockSecurityRepo) CreateSuspiciousActivity(_ context.Context, a *securi
 	m.activities = append(m.activities, *a)
 	return nil
 }
-func (m *mockSecurityRepo) GetRecentByUserID(context.Context, int64, time.Time) ([]securitydomain.SuspiciousActivity, error) {
-	return nil, nil
-}
 func (m *mockSecurityRepo) CountByUserAndSeverity(_ context.Context, _ int64, _ securitydomain.Severity, _ time.Time) (int64, error) {
 	return m.criticalCount, nil
 }
@@ -53,6 +39,9 @@ func (m *mockSecurityRepo) BlockUser(_ context.Context, b *securitydomain.UserSe
 	return nil
 }
 func (m *mockSecurityRepo) GetActiveBlock(context.Context, int64) (*securitydomain.UserSecurityBlock, error) {
+	if m.activeBlock == nil {
+		return nil, securitydomain.NoActiveBlock()
+	}
 	return m.activeBlock, nil
 }
 func (m *mockSecurityRepo) UnblockUser(context.Context, int64, int64) error { return nil }
@@ -63,8 +52,8 @@ func (m *mockSecurityRepo) AutoUnblock(context.Context, int64) error {
 
 // --- helpers ---
 
-func newUC(repo *mockSecurityRepo) *RecordActivityUseCase {
-	return NewRecordActivityUseCase(repo, DefaultPolicy(), &noopLogger{})
+func newUC(repo *mockSecurityRepo) usecase.UseCase[RecordActivityInput, usecase.None] {
+	return NewRecordActivityUseCase(repo, securitydomain.DefaultPolicy(), providerstest.NopLogger{})
 }
 
 func baseInput(severity securitydomain.Severity, admin bool) RecordActivityInput {
@@ -81,7 +70,7 @@ func baseInput(severity securitydomain.Severity, admin bool) RecordActivityInput
 
 func TestRecordActivity_Low_NoBlock(t *testing.T) {
 	repo := &mockSecurityRepo{criticalCount: 0}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityLow, false)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityLow, false)); err != nil {
 		t.Fatalf("unexpected err: %v", err)
 	}
 	if repo.blockCalled != 0 {
@@ -94,7 +83,7 @@ func TestRecordActivity_Low_NoBlock(t *testing.T) {
 
 func TestRecordActivity_CriticalBelowThreshold_NoBlock(t *testing.T) {
 	repo := &mockSecurityRepo{criticalCount: 2}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
 		t.Fatal(err)
 	}
 	if repo.blockCalled != 0 {
@@ -104,7 +93,7 @@ func TestRecordActivity_CriticalBelowThreshold_NoBlock(t *testing.T) {
 
 func TestRecordActivity_CriticalAtThreshold_Blocks(t *testing.T) {
 	repo := &mockSecurityRepo{criticalCount: 3}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
 		t.Fatal(err)
 	}
 	if repo.blockCalled != 1 {
@@ -124,7 +113,7 @@ func TestRecordActivity_CriticalAtThreshold_Blocks(t *testing.T) {
 
 func TestRecordActivity_AdminExempt(t *testing.T) {
 	repo := &mockSecurityRepo{criticalCount: 5}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, true)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, true)); err != nil {
 		t.Fatal(err)
 	}
 	if repo.blockCalled != 0 {
@@ -138,7 +127,7 @@ func TestRecordActivity_ExistingActiveBlock_Skips(t *testing.T) {
 		criticalCount: 5,
 		activeBlock:   &securitydomain.UserSecurityBlock{UserID: 42, BlockedUntil: &until},
 	}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
 		t.Fatal(err)
 	}
 	if repo.blockCalled != 0 {
@@ -148,7 +137,7 @@ func TestRecordActivity_ExistingActiveBlock_Skips(t *testing.T) {
 
 func TestRecordActivity_ErrAlreadyBlocked_Swallowed(t *testing.T) {
 	repo := &mockSecurityRepo{criticalCount: 3, blockUserErr: securityrepo.ErrAlreadyBlocked}
-	if err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
+	if _, err := newUC(repo).Execute(context.Background(), baseInput(securitydomain.SeverityCritical, false)); err != nil {
 		t.Fatalf("expected swallow, got %v", err)
 	}
 	if repo.blockCalled != 1 {

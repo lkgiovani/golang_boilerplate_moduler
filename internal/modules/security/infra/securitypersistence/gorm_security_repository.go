@@ -9,201 +9,118 @@ import (
 	"golang_boilerplate_module/internal/modules/security/securitydomain"
 	"golang_boilerplate_module/internal/modules/security/securitydomain/securityrepo"
 	"golang_boilerplate_module/internal/shared/domain/errs"
+	"golang_boilerplate_module/internal/shared/infra/persistence"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 )
-
-var securityTracer = otel.Tracer("security.persistence")
 
 // GORMSecurityRepository implements securityrepo.SecurityRepository using GORM.
 type GORMSecurityRepository struct {
 	db *gorm.DB
 }
 
-// NewGORMSecurityRepository creates a new GORM-backed security repository.
 func NewGORMSecurityRepository(db *gorm.DB) securityrepo.SecurityRepository {
 	return &GORMSecurityRepository{db: db}
 }
 
-func wrapSecurityInternal(err error, op string) *errs.Error {
+func wrapInternal(err error, op string) *errs.Error {
 	e := errs.Wrap(errs.EINTERNAL, err, "security_repository.%s failed", op)
 	e.Reportable = true
 	return e
 }
 
-func (r *GORMSecurityRepository) CreateSuspiciousActivity(ctx context.Context, activity *securitydomain.SuspiciousActivity) error {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.CreateSuspiciousActivity")
-	defer span.End()
+func (r *GORMSecurityRepository) CreateSuspiciousActivity(ctx context.Context, activity *securitydomain.SuspiciousActivity) (err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.CreateSuspiciousActivity")
+	defer end(&err)
 
-	span.SetAttributes(
-		attribute.Int64("activity.user_id", activity.UserID),
-		attribute.String("activity.type", string(activity.ActivityType)),
-		attribute.String("activity.severity", string(activity.Severity)),
-	)
-
-	if err := r.db.WithContext(ctx).Create(activity).Error; err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return wrapSecurityInternal(err, "CreateSuspiciousActivity")
+	model := activityToModel(activity)
+	if dbErr := persistence.Conn(ctx, r.db).Create(model).Error; dbErr != nil {
+		return wrapInternal(dbErr, "CreateSuspiciousActivity")
 	}
-
-	span.SetStatus(codes.Ok, "created")
+	activity.ID = model.ID
 	return nil
 }
 
-func (r *GORMSecurityRepository) GetRecentByUserID(ctx context.Context, userID int64, since time.Time) ([]securitydomain.SuspiciousActivity, error) {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.GetRecentByUserID")
-	defer span.End()
+func (r *GORMSecurityRepository) CountByUserAndSeverity(ctx context.Context, userID int64, severity securitydomain.Severity, since time.Time) (count int64, err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.CountByUserAndSeverity")
+	defer end(&err)
 
-	span.SetAttributes(attribute.Int64("activity.user_id", userID))
-
-	var activities []securitydomain.SuspiciousActivity
-	err := r.db.WithContext(ctx).
-		Where("user_id = ? AND created_at >= ?", userID, since).
-		Order("created_at DESC").
-		Find(&activities).Error
-
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapSecurityInternal(err, "GetRecentByUserID")
-	}
-
-	span.SetAttributes(attribute.Int("activities.count", len(activities)))
-	span.SetStatus(codes.Ok, "found")
-	return activities, nil
-}
-
-func (r *GORMSecurityRepository) CountByUserAndSeverity(ctx context.Context, userID int64, severity securitydomain.Severity, since time.Time) (int64, error) {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.CountByUserAndSeverity")
-	defer span.End()
-
-	span.SetAttributes(
-		attribute.Int64("activity.user_id", userID),
-		attribute.String("activity.severity", string(severity)),
-	)
-
-	var count int64
-	err := r.db.WithContext(ctx).
-		Model(&securitydomain.SuspiciousActivity{}).
-		Where("user_id = ? AND severity = ? AND created_at >= ?", userID, severity, since).
+	dbErr := persistence.Conn(ctx, r.db).
+		Model(&suspiciousActivityModel{}).
+		Where("user_id = ? AND severity = ? AND created_at >= ?", userID, string(severity), since).
 		Count(&count).Error
-
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return 0, wrapSecurityInternal(err, "CountByUserAndSeverity")
+	if dbErr != nil {
+		return 0, wrapInternal(dbErr, "CountByUserAndSeverity")
 	}
-
-	span.SetAttributes(attribute.Int64("activities.count", count))
-	span.SetStatus(codes.Ok, "counted")
 	return count, nil
 }
 
-func (r *GORMSecurityRepository) BlockUser(ctx context.Context, block *securitydomain.UserSecurityBlock) error {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.BlockUser")
-	defer span.End()
+func (r *GORMSecurityRepository) BlockUser(ctx context.Context, block *securitydomain.UserSecurityBlock) (err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.BlockUser")
+	defer end(&err)
 
-	span.SetAttributes(
-		attribute.Int64("block.user_id", block.UserID),
-		attribute.String("block.reason", block.Reason),
-	)
-
-	if err := r.db.WithContext(ctx).Create(block).Error; err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		msg := err.Error()
+	model := blockToModel(block)
+	if dbErr := persistence.Conn(ctx, r.db).Create(model).Error; dbErr != nil {
+		msg := dbErr.Error()
 		if strings.Contains(msg, "23505") || strings.Contains(msg, "idx_unique_active_block") {
 			return securityrepo.ErrAlreadyBlocked
 		}
-		return wrapSecurityInternal(err, "BlockUser")
+		return wrapInternal(dbErr, "BlockUser")
 	}
-
-	span.SetStatus(codes.Ok, "blocked")
+	block.ID = model.ID
 	return nil
 }
 
-func (r *GORMSecurityRepository) AutoUnblock(ctx context.Context, userID int64) error {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.AutoUnblock")
-	defer span.End()
+func (r *GORMSecurityRepository) GetActiveBlock(ctx context.Context, userID int64) (block *securitydomain.UserSecurityBlock, err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.GetActiveBlock")
+	defer func() {
+		if errs.IsNotFound(err) {
+			end(nil) // absence is an expected outcome, not a failed span
+			return
+		}
+		end(&err)
+	}()
 
-	span.SetAttributes(attribute.Int64("block.user_id", userID))
-
-	result := r.db.WithContext(ctx).
-		Model(&securitydomain.UserSecurityBlock{}).
+	var model userSecurityBlockModel
+	dbErr := persistence.Conn(ctx, r.db).
 		Where("user_id = ? AND unblocked_at IS NULL", userID).
-		Updates(map[string]any{
-			"unblocked_at": time.Now(),
-			"unblocked_by": nil,
-		})
-
-	if result.Error != nil {
-		span.SetStatus(codes.Error, result.Error.Error())
-		span.RecordError(result.Error)
-		return wrapSecurityInternal(result.Error, "AutoUnblock")
+		First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+		return nil, securitydomain.NoActiveBlock()
 	}
+	if dbErr != nil {
+		return nil, wrapInternal(dbErr, "GetActiveBlock")
+	}
+	return blockToDomain(&model), nil
+}
 
-	span.SetStatus(codes.Ok, "auto-unblocked")
+func (r *GORMSecurityRepository) AutoUnblock(ctx context.Context, userID int64) (err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.AutoUnblock")
+	defer end(&err)
+
+	dbErr := persistence.Conn(ctx, r.db).
+		Model(&userSecurityBlockModel{}).
+		Where("user_id = ? AND unblocked_at IS NULL", userID).
+		Updates(map[string]any{"unblocked_at": time.Now(), "unblocked_by": nil}).Error
+	if dbErr != nil {
+		return wrapInternal(dbErr, "AutoUnblock")
+	}
 	return nil
 }
 
-func (r *GORMSecurityRepository) GetActiveBlock(ctx context.Context, userID int64) (*securitydomain.UserSecurityBlock, error) {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.GetActiveBlock")
-	defer span.End()
+func (r *GORMSecurityRepository) UnblockUser(ctx context.Context, userID int64, unblockedBy int64) (err error) {
+	ctx, end := persistence.Trace(ctx, "security.SecurityRepository.UnblockUser")
+	defer end(&err)
 
-	span.SetAttributes(attribute.Int64("block.user_id", userID))
-
-	var block securitydomain.UserSecurityBlock
-	err := r.db.WithContext(ctx).
+	result := persistence.Conn(ctx, r.db).
+		Model(&userSecurityBlockModel{}).
 		Where("user_id = ? AND unblocked_at IS NULL", userID).
-		First(&block).Error
-
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Ok, "no active block")
-		return nil, nil
-	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapSecurityInternal(err, "GetActiveBlock")
-	}
-
-	span.SetStatus(codes.Ok, "found active block")
-	return &block, nil
-}
-
-func (r *GORMSecurityRepository) UnblockUser(ctx context.Context, userID int64, unblockedBy int64) error {
-	ctx, span := securityTracer.Start(ctx, "GORMSecurityRepository.UnblockUser")
-	defer span.End()
-
-	span.SetAttributes(
-		attribute.Int64("block.user_id", userID),
-		attribute.Int64("block.unblocked_by", unblockedBy),
-	)
-
-	now := time.Now()
-	result := r.db.WithContext(ctx).
-		Model(&securitydomain.UserSecurityBlock{}).
-		Where("user_id = ? AND unblocked_at IS NULL", userID).
-		Updates(map[string]any{
-			"unblocked_at": now,
-			"unblocked_by": unblockedBy,
-		})
-
+		Updates(map[string]any{"unblocked_at": time.Now(), "unblocked_by": unblockedBy})
 	if result.Error != nil {
-		span.SetStatus(codes.Error, result.Error.Error())
-		span.RecordError(result.Error)
-		return wrapSecurityInternal(result.Error, "UnblockUser")
+		return wrapInternal(result.Error, "UnblockUser")
 	}
-
 	if result.RowsAffected == 0 {
-		span.SetStatus(codes.Error, "no active block found")
 		return securitydomain.NoActiveBlock()
 	}
-
-	span.SetStatus(codes.Ok, "unblocked")
 	return nil
 }

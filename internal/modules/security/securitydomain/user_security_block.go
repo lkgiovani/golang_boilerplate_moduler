@@ -2,15 +2,20 @@ package securitydomain
 
 import "time"
 
-// UserSecurityBlock records temporary or permanent security blocks on user accounts.
+// UserSecurityBlock is a temporary or permanent security block on an account.
 type UserSecurityBlock struct {
-	ID                      int64      `json:"id" gorm:"primarykey;autoIncrement"`
-	UserID                  int64      `json:"user_id" gorm:"not null;index"`
-	Reason                  string     `json:"reason" gorm:"not null;size:500"`
-	SuspiciousActivityCount int        `json:"suspicious_activity_count" gorm:"not null;default:0"`
-	BlockedAt               time.Time  `json:"blocked_at" gorm:"not null"`
-	BlockedUntil            *time.Time `json:"blocked_until,omitempty"`
-	UnblockedAt             *time.Time `json:"unblocked_at,omitempty"`
-	UnblockedBy             *int64     `json:"unblocked_by,omitempty"`
-	Notes                   *string    `json:"notes,omitempty"`
+	ID                      int64
+	UserID                  int64
+	Reason                  string
+	SuspiciousActivityCount int
+	BlockedAt               time.Time
+	BlockedUntil            *time.Time // nil = permanent
+	UnblockedAt             *time.Time
+	UnblockedBy             *int64
+	Notes                   *string
+}
+
+// Expired reports whether a temporary block has run its course.
+func (b *UserSecurityBlock) Expired(now time.Time) bool {
+	return b.BlockedUntil != nil && b.BlockedUntil.Before(now)
 }

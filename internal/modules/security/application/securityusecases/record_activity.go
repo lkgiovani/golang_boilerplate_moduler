@@ -4,18 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"time"
 
 	"golang_boilerplate_module/internal/modules/security/securitydomain"
 	"golang_boilerplate_module/internal/modules/security/securitydomain/securityrepo"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 )
-
-var securityTracer = otel.Tracer("security.usecases")
 
 // RecordActivityInput carries the fields needed to record a suspicious activity.
 type RecordActivityInput struct {
@@ -29,88 +25,63 @@ type RecordActivityInput struct {
 	Details      json.RawMessage
 }
 
-// RecordActivityUseCase persists a suspicious activity and auto-blocks the
-// user when the configured CRITICAL threshold is reached within the window.
+// RecordActivityUseCase persists a suspicious activity and blocks the user
+// when the security policy says so.
 type RecordActivityUseCase struct {
 	repo   securityrepo.SecurityRepository
-	policy Policy
+	policy securitydomain.Policy
 	logger providers.LoggerProvider
 }
 
-func NewRecordActivityUseCase(repo securityrepo.SecurityRepository, policy Policy, logger providers.LoggerProvider) *RecordActivityUseCase {
+func NewRecordActivityUseCase(repo securityrepo.SecurityRepository, policy securitydomain.Policy, logger providers.LoggerProvider) usecase.UseCase[RecordActivityInput, usecase.None] {
 	return &RecordActivityUseCase{repo: repo, policy: policy, logger: logger}
 }
 
-func (uc *RecordActivityUseCase) Execute(ctx context.Context, input RecordActivityInput) error {
-	ctx, span := securityTracer.Start(ctx, "RecordActivityUseCase.Execute")
-	defer span.End()
+func (uc *RecordActivityUseCase) Execute(ctx context.Context, input RecordActivityInput) (usecase.None, error) {
+	now := time.Now()
 
-	span.SetAttributes(
-		attribute.Int64("user_id", input.UserID),
-		attribute.String("activity_type", string(input.ActivityType)),
-		attribute.String("severity", string(input.Severity)),
-	)
-
-	activity := &securitydomain.SuspiciousActivity{
+	activity, err := securitydomain.NewSuspiciousActivity(securitydomain.ActivityParams{
 		UserID:       input.UserID,
 		ActivityType: input.ActivityType,
+		Severity:     input.Severity,
 		Endpoint:     input.Endpoint,
 		IPAddress:    input.IPAddress,
 		UserAgent:    input.UserAgent,
-		Severity:     input.Severity,
-		RequestCount: 1,
 		Details:      input.Details,
-		CreatedAt:    time.Now(),
+	}, now)
+	if err != nil {
+		return usecase.None{}, err
 	}
-
 	if err := uc.repo.CreateSuspiciousActivity(ctx, activity); err != nil {
-		return err
+		return usecase.None{}, err
 	}
 
-	if input.UserIsAdmin {
-		uc.logger.Info("admin exempt from auto-block", "userID", input.UserID)
-		return nil
+	if !activity.CountsTowardsAutoBlock() {
+		return usecase.None{}, nil
 	}
 
-	if input.Severity != securitydomain.SeverityCritical {
-		return nil
-	}
-
-	since := time.Now().Add(-uc.policy.Window)
-	count, err := uc.repo.CountByUserAndSeverity(ctx, input.UserID, securitydomain.SeverityCritical, since)
+	count, err := uc.repo.CountByUserAndSeverity(ctx, input.UserID, securitydomain.SeverityCritical, uc.policy.WindowStart(now))
 	if err != nil {
-		return err
+		return usecase.None{}, err
+	}
+	if !uc.policy.ShouldBlock(count, input.UserIsAdmin) {
+		return usecase.None{}, nil
 	}
 
-	if count < uc.policy.CriticalThreshold {
-		return nil
+	if _, err := uc.repo.GetActiveBlock(ctx, input.UserID); err == nil {
+		return usecase.None{}, nil // already blocked
+	} else if !errs.IsNotFound(err) {
+		return usecase.None{}, err
 	}
 
-	active, err := uc.repo.GetActiveBlock(ctx, input.UserID)
-	if err != nil {
-		return err
-	}
-	if active != nil {
-		return nil
-	}
-
-	until := time.Now().Add(uc.policy.BlockDuration)
-	block := &securitydomain.UserSecurityBlock{
-		UserID:                  input.UserID,
-		Reason:                  fmt.Sprintf("Auto-block: %d CRITICAL activities in %s", count, uc.policy.Window),
-		SuspiciousActivityCount: int(count),
-		BlockedAt:               time.Now(),
-		BlockedUntil:            &until,
-	}
-
+	block := uc.policy.NewAutoBlock(input.UserID, count, now)
 	if err := uc.repo.BlockUser(ctx, block); err != nil {
 		if errors.Is(err, securityrepo.ErrAlreadyBlocked) {
-			uc.logger.Info("block already exists (race)", "userID", input.UserID)
-			return nil
+			return usecase.None{}, nil // a concurrent request blocked first
 		}
-		return err
+		return usecase.None{}, err
 	}
 
-	uc.logger.Warn("user auto-blocked", "userID", input.UserID, "count", count, "until", until)
-	return nil
+	uc.logger.WithContext(ctx).Warn("user auto-blocked", "userID", input.UserID, "count", count, "until", block.BlockedUntil)
+	return usecase.None{}, nil
 }
