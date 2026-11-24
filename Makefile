@@ -17,9 +17,7 @@ tidy:
 	go mod tidy
 
 test/unit:
-	go test -v -count=1 \
-		./internal/modules/users/application/usersusecases/... \
-		./internal/modules/health/application/healthusecases/...
+	go test -count=1 $$(go list ./... | grep -v /test/integration)
 
 test/integration:
 	go test -v -count=1 -timeout 120s ./internal/test/integration/...

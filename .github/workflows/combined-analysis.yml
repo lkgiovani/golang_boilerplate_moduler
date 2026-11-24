@@ -94,7 +94,7 @@ jobs:
           args: --timeout 5m
 
   Test-Unit:
-    name: Run Unit Tests (use cases)
+    name: Run Unit Tests
     needs: detect-changes
     if: needs.detect-changes.outputs.src == 'true'
     runs-on: ubuntu-24.04
@@ -112,8 +112,7 @@ jobs:
           go test -v -count=1 -race \
             -coverprofile=coverage-unit.out \
             -covermode=atomic \
-            ./internal/modules/users/application/usecases/... \
-            ./internal/modules/health/application/usecases/...
+            $(go list ./... | grep -v /test/integration)
 
       - name: Upload unit coverage report
         uses: actions/upload-artifact@v4

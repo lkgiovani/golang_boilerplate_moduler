@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,6 +144,8 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+// applyMigrations executes the real Flyway files from /migrations in version
+// order, so the tests exercise exactly the schema production runs.
 func applyMigrations(url string) error {
 	db, err := sql.Open("postgres", url)
 	if err != nil {
@@ -147,231 +153,30 @@ func applyMigrations(url string) error {
 	}
 	defer db.Close()
 
-	// V1 + V8 additions: users (gateway_customer_id/gateway_name from V8)
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS users (
-			id                  BIGSERIAL PRIMARY KEY,
-			name                VARCHAR(255) NOT NULL,
-			email               VARCHAR(255) NOT NULL UNIQUE,
-			password            VARCHAR(255),
-			img_url             VARCHAR(500),
-			admin               BOOLEAN      NOT NULL DEFAULT FALSE,
-			active              BOOLEAN      NOT NULL DEFAULT TRUE,
-			email_verified      BOOLEAN      NOT NULL DEFAULT FALSE,
-			source              VARCHAR(50)  NOT NULL DEFAULT 'LOCAL',
-			metadata            JSONB,
-			last_access         TIMESTAMP,
-			gateway_customer_id VARCHAR(255),
-			gateway_name        VARCHAR(32),
-			created_at          TIMESTAMP    NOT NULL DEFAULT NOW(),
-			updated_at          TIMESTAMP    DEFAULT NOW()
-		)
-	`)
+	files, err := filepath.Glob(filepath.Join("..", "..", "..", "migrations", "V*__*.sql"))
 	if err != nil {
-		return fmt.Errorf("create users: %w", err)
+		return fmt.Errorf("glob migrations: %w", err)
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("no migration files found")
 	}
 
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`)
-	if err != nil {
-		return fmt.Errorf("create idx_users_email: %w", err)
+	version := func(path string) int {
+		name := filepath.Base(path)
+		n, _ := strconv.Atoi(name[1:strings.Index(name, "__")])
+		return n
 	}
+	sort.Slice(files, func(i, j int) bool { return version(files[i]) < version(files[j]) })
 
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_users_active ON users(active)`)
-	if err != nil {
-		return fmt.Errorf("create idx_users_active: %w", err)
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return fmt.Errorf("read %s: %w", file, err)
+		}
+		if _, err := db.Exec(string(content)); err != nil {
+			return fmt.Errorf("apply %s: %w", filepath.Base(file), err)
+		}
 	}
-
-	// V2: refresh_tokens
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS refresh_tokens (
-			id           UUID PRIMARY KEY,
-			user_id      BIGINT NOT NULL,
-			user_email   VARCHAR(255) NOT NULL,
-			device_id    VARCHAR(255) NOT NULL,
-			jti          VARCHAR(255) NOT NULL UNIQUE,
-			family_id    UUID NOT NULL,
-			token_hash   VARCHAR(255) NOT NULL UNIQUE,
-			expires_at   TIMESTAMP NOT NULL,
-			created_at   TIMESTAMP NOT NULL DEFAULT NOW(),
-			used         BOOLEAN NOT NULL DEFAULT FALSE,
-			used_at      TIMESTAMP,
-			rotated_from UUID,
-			revoked_at   TIMESTAMP,
-			user_agent   VARCHAR(500),
-			ip_address   VARCHAR(45),
-			CONSTRAINT fk_refresh_tokens_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create refresh_tokens: %w", err)
-	}
-
-	// V3: suspicious_activities + user_security_blocks
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS suspicious_activities (
-			id            BIGSERIAL PRIMARY KEY,
-			user_id       BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			activity_type VARCHAR(50) NOT NULL,
-			endpoint      VARCHAR(500) NOT NULL,
-			ip_address    VARCHAR(45),
-			user_agent    TEXT,
-			request_count INTEGER DEFAULT 1,
-			details       JSONB,
-			severity      VARCHAR(20) NOT NULL DEFAULT 'LOW',
-			created_at    TIMESTAMP NOT NULL DEFAULT NOW()
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create suspicious_activities: %w", err)
-	}
-
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS user_security_blocks (
-			id                        BIGSERIAL PRIMARY KEY,
-			user_id                   BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			reason                    VARCHAR(500) NOT NULL,
-			suspicious_activity_count INTEGER NOT NULL DEFAULT 0,
-			blocked_at                TIMESTAMP NOT NULL DEFAULT NOW(),
-			blocked_until             TIMESTAMP,
-			unblocked_at              TIMESTAMP,
-			unblocked_by              BIGINT REFERENCES users(id) ON DELETE SET NULL,
-			notes                     TEXT
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create user_security_blocks: %w", err)
-	}
-
-	// V4: email_verification_tokens
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS email_verification_tokens (
-			id          BIGSERIAL PRIMARY KEY,
-			user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			email       VARCHAR(255) NOT NULL,
-			token       VARCHAR(255) NOT NULL UNIQUE,
-			expires_at  TIMESTAMPTZ NOT NULL,
-			verified_at TIMESTAMPTZ,
-			used        BOOLEAN NOT NULL DEFAULT FALSE,
-			created_at  TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create email_verification_tokens: %w", err)
-	}
-
-	// V5: password_reset_tokens
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS password_reset_tokens (
-			id         BIGSERIAL PRIMARY KEY,
-			user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			email      VARCHAR(255) NOT NULL,
-			token      VARCHAR(255) NOT NULL UNIQUE,
-			expires_at TIMESTAMPTZ NOT NULL,
-			used       BOOLEAN NOT NULL DEFAULT FALSE,
-			used_at    TIMESTAMPTZ,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create password_reset_tokens: %w", err)
-	}
-
-	// V6 + V8: plans, subscriptions, payment_events with gateway_* columns
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS plans (
-			id               BIGSERIAL PRIMARY KEY,
-			name             VARCHAR(255) NOT NULL,
-			slug             VARCHAR(255) NOT NULL UNIQUE,
-			description      TEXT,
-			price_cents      BIGINT NOT NULL DEFAULT 0,
-			currency         VARCHAR(3) NOT NULL DEFAULT 'BRL',
-			billing_interval VARCHAR(20) NOT NULL DEFAULT 'monthly',
-			features         JSONB NOT NULL DEFAULT '{}',
-			active           BOOLEAN NOT NULL DEFAULT TRUE,
-			sort_order       INTEGER NOT NULL DEFAULT 0,
-			gateway_price_id VARCHAR(255),
-			gateway_name     VARCHAR(32) NOT NULL DEFAULT 'stripe',
-			created_at       TIMESTAMP NOT NULL DEFAULT NOW(),
-			updated_at       TIMESTAMP DEFAULT NOW(),
-			CONSTRAINT chk_billing_interval CHECK (billing_interval IN ('monthly', 'yearly', 'lifetime'))
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create plans: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_plans_active ON plans(active)`)
-	if err != nil {
-		return fmt.Errorf("create idx_plans_active: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_plans_slug ON plans(slug)`)
-	if err != nil {
-		return fmt.Errorf("create idx_plans_slug: %w", err)
-	}
-
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS subscriptions (
-			id                      BIGSERIAL PRIMARY KEY,
-			user_id                 BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-			plan_id                 BIGINT NOT NULL REFERENCES plans(id),
-			status                  VARCHAR(50) NOT NULL DEFAULT 'active',
-			gateway_subscription_id VARCHAR(255),
-			gateway_customer_id     VARCHAR(255),
-			gateway_name            VARCHAR(32) NOT NULL DEFAULT 'stripe',
-			current_period_start    TIMESTAMP,
-			current_period_end      TIMESTAMP,
-			cancel_at_period_end    BOOLEAN NOT NULL DEFAULT FALSE,
-			canceled_at             TIMESTAMP,
-			trial_end               TIMESTAMP,
-			created_at              TIMESTAMP NOT NULL DEFAULT NOW(),
-			updated_at              TIMESTAMP DEFAULT NOW(),
-			CONSTRAINT chk_subscription_status CHECK (status IN ('active', 'trialing', 'past_due', 'canceled', 'incomplete', 'expired'))
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create subscriptions: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_subscriptions_user_id ON subscriptions(user_id)`)
-	if err != nil {
-		return fmt.Errorf("create idx_subscriptions_user_id: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_gateway_id ON subscriptions(gateway_subscription_id) WHERE gateway_subscription_id IS NOT NULL`)
-	if err != nil {
-		return fmt.Errorf("create idx_subscriptions_gateway_id: %w", err)
-	}
-
-	_, err = db.Exec(`
-		CREATE TABLE IF NOT EXISTS payment_events (
-			id               BIGSERIAL PRIMARY KEY,
-			gateway_event_id VARCHAR(255) NOT NULL,
-			event_type       VARCHAR(100) NOT NULL,
-			subscription_id  BIGINT REFERENCES subscriptions(id),
-			user_id          BIGINT REFERENCES users(id),
-			payload          JSONB NOT NULL,
-			processed        BOOLEAN NOT NULL DEFAULT FALSE,
-			processed_at     TIMESTAMP,
-			error            TEXT,
-			gateway_name     VARCHAR(32) NOT NULL DEFAULT 'stripe',
-			created_at       TIMESTAMP NOT NULL DEFAULT NOW()
-		)
-	`)
-	if err != nil {
-		return fmt.Errorf("create payment_events: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_payment_events_gateway_event ON payment_events(gateway_name, gateway_event_id)`)
-	if err != nil {
-		return fmt.Errorf("create idx_payment_events_gateway_event: %w", err)
-	}
-
-	_, err = db.Exec(`CREATE INDEX IF NOT EXISTS idx_payment_events_gateway_event_id ON payment_events(gateway_event_id)`)
-	if err != nil {
-		return fmt.Errorf("create idx_payment_events_gateway_event_id: %w", err)
-	}
-
 	return nil
 }
 
