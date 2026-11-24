@@ -41,3 +41,42 @@ func EmailTaken(email string) *errs.Error {
 func UserNotFound() *errs.Error {
 	return errs.Errorf(errs.ENOTFOUND, "User not found")
 }
+
+// Credentials
+
+const MinPasswordLength = 8
+
+func MissingRegistrationFields() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Name, email and password are required")
+}
+
+func PasswordTooShort() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Password must be at least 8 characters")
+}
+
+func NewPasswordTooShort() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "New password must be at least 8 characters")
+}
+
+func InvalidCredentials() *errs.Error {
+	return errs.Errorf(errs.EUNAUTHORIZED, "invalid credentials")
+}
+
+func AccountDisabled() *errs.Error {
+	return errs.Errorf(errs.EUNAUTHORIZED, "account disabled")
+}
+
+func CurrentPasswordIncorrect() *errs.Error {
+	return errs.Errorf(errs.EUNAUTHORIZED, "Current password is incorrect")
+}
+
+// NoLocalPassword: the account exists but signs in through another source.
+func NoLocalPassword() *errs.Error {
+	return errs.Errorf(errs.EPRECONDITION, "User has no local password")
+}
+
+func FailedToHashPassword(cause error) *errs.Error {
+	e := errs.Wrap(errs.EINTERNAL, cause, "failed to hash password")
+	e.Reportable = true
+	return e
+}
