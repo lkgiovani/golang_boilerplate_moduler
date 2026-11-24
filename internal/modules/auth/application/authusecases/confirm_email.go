@@ -6,89 +6,53 @@ import (
 
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel/attribute"
 )
 
 // ConfirmEmailInput holds the token submitted by the user.
 type ConfirmEmailInput struct {
-	Token string `json:"token"`
+	Token string
 }
 
-// ConfirmEmailUseCase validates a single-use email verification token and
-// marks the user as email_verified=true.
+// ConfirmEmailUseCase spends an email verification token and marks the
+// account email as verified, atomically.
 type ConfirmEmailUseCase struct {
-	verificationRepo authrepo.VerificationTokenRepository
-	userRepo         usersrepo.UserRepository
-	logger           providers.LoggerProvider
+	verifications authrepo.VerificationTokenRepository
+	accounts      userscontract.Accounts
+	tx            providers.TxManager
 }
 
-// NewConfirmEmailUseCase creates a new ConfirmEmailUseCase.
 func NewConfirmEmailUseCase(
-	verificationRepo authrepo.VerificationTokenRepository,
-	userRepo usersrepo.UserRepository,
-	logger providers.LoggerProvider,
-) *ConfirmEmailUseCase {
-	return &ConfirmEmailUseCase{
-		verificationRepo: verificationRepo,
-		userRepo:         userRepo,
-		logger:           logger,
-	}
+	verifications authrepo.VerificationTokenRepository,
+	accounts userscontract.Accounts,
+	tx providers.TxManager,
+) usecase.UseCase[ConfirmEmailInput, usecase.None] {
+	return &ConfirmEmailUseCase{verifications: verifications, accounts: accounts, tx: tx}
 }
 
-// Execute validates the token and flips email_verified on the user.
-func (uc *ConfirmEmailUseCase) Execute(ctx context.Context, input ConfirmEmailInput) error {
-	ctx, span := authTracer.Start(ctx, "auth.confirm_email")
-	defer span.End()
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "ConfirmEmail")
-
+func (uc *ConfirmEmailUseCase) Execute(ctx context.Context, input ConfirmEmailInput) (usecase.None, error) {
 	if input.Token == "" {
-		err := authdomain.MissingToken()
-		observability.RecordError(span, err)
-		return err
+		return usecase.None{}, authdomain.MissingToken()
 	}
 
-	record, err := uc.verificationRepo.GetEmailTokenByToken(ctx, input.Token)
-	if err != nil {
-		log.Warn("verification token not found")
-		observability.RecordError(span, err)
-		return authdomain.InvalidOrExpiredVerificationToken()
-	}
-
-	if record.Used {
-		err := authdomain.TokenAlreadyUsed()
-		log.Warn("token already used", "tokenId", record.ID)
-		observability.RecordError(span, err)
-		return err
-	}
-
-	if time.Now().After(record.ExpiresAt) {
-		err := authdomain.TokenExpired()
-		log.Warn("token expired", "tokenId", record.ID)
-		observability.RecordError(span, err)
-		return err
-	}
-
-	span.SetAttributes(attribute.Int64("user.id", record.UserID))
-
-	if err := uc.verificationRepo.MarkEmailTokenUsed(ctx, record.ID); err != nil {
-		log.Error("failed to mark token used", "error", err.Error())
-		observability.RecordError(span, err)
-		return err
-	}
-
-	if _, err := uc.userRepo.UpdateByID(ctx, record.UserID, map[string]any{
-		"email_verified": true,
-	}); err != nil {
-		log.Error("failed to mark user verified", "error", err.Error())
-		observability.RecordError(span, err)
-		return err
-	}
-
-	log.Info("email confirmed", "userId", record.UserID)
-	return nil
+	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		token, err := uc.verifications.LockEmailToken(ctx, input.Token)
+		if errs.IsNotFound(err) {
+			return authdomain.InvalidOrExpiredVerificationToken()
+		}
+		if err != nil {
+			return err
+		}
+		if err := token.Consume(time.Now()); err != nil {
+			return err
+		}
+		if err := uc.verifications.SaveEmailToken(ctx, token); err != nil {
+			return err
+		}
+		return uc.accounts.ConfirmEmail(ctx, token.UserID())
+	})
+	return usecase.None{}, err
 }

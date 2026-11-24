@@ -14,15 +14,12 @@ func TestAuthDomainErrors(t *testing.T) {
 		wantCode   errs.Code
 		reportable bool
 	}{
-		{"InvalidCredentials", authdomain.InvalidCredentials(), errs.EUNAUTHORIZED, false},
-		{"AccountDisabled", authdomain.AccountDisabled(), errs.EUNAUTHORIZED, false},
 		{"TokenAlreadyUsed", authdomain.TokenAlreadyUsed(), errs.ECONFLICT, false},
 		{"TokenExpired", authdomain.TokenExpired(), errs.EEXPIRED, false},
-		{"NoLocalPassword", authdomain.NoLocalPassword(), errs.EPRECONDITION, false},
-		{"UserNotFound", authdomain.UserNotFound(), errs.ENOTFOUND, false},
-		{"FailedToHashPassword", authdomain.FailedToHashPassword(), errs.EINTERNAL, true},
 		{"FailedToGenerateTokens", authdomain.FailedToGenerateTokens(), errs.EINTERNAL, true},
 		{"FailedToSendVerificationEmail", authdomain.FailedToSendVerificationEmail(), errs.EINTERNAL, true},
+		{"AccountBlocked", authdomain.AccountBlocked("x"), errs.EFORBIDDEN, false},
+		{"TokenReuseDetected", authdomain.TokenReuseDetected(), errs.EUNAUTHORIZED, false},
 		{"MissingCredentials", authdomain.MissingCredentials(), errs.EBADREQUEST, false},
 		{"InvalidRequestBody", authdomain.InvalidRequestBody(), errs.EBADREQUEST, false},
 		{"MissingAuthToken", authdomain.MissingAuthToken(), errs.EUNAUTHORIZED, false},

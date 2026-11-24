@@ -2,94 +2,49 @@ package authusecases
 
 import (
 	"context"
-	"fmt"
 	"time"
 
-	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel/attribute"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 )
 
-// LogoutInput holds the data required to log out a user.
-// UserID and TokenID come from the authenticated context (JWT claims).
+// LogoutInput identifies the session being closed; the values come from the
+// authenticated principal.
 type LogoutInput struct {
-	UserID      int64
-	TokenID     string
-	AccessToken string
+	UserID         int64
+	TokenID        string
+	TokenExpiresAt time.Time
 }
 
-// LogoutUseCase handles user logout by blacklisting the access token in Redis
-// and revoking all active refresh tokens in PostgreSQL.
+// LogoutUseCase revokes the current access token and every refresh token of
+// the user.
 type LogoutUseCase struct {
-	refreshTokenRepo authrepo.RefreshTokenRepository
-	tokenProvider    authprovider.TokenProvider
-	cacheProvider    providers.CacheProvider
-	cfg              *config.Config
-	logger           providers.LoggerProvider
+	blacklist     authprovider.TokenBlacklist
+	refreshTokens authrepo.RefreshTokenRepository
 }
 
-// NewLogoutUseCase creates a new LogoutUseCase with all required dependencies.
-func NewLogoutUseCase(
-	refreshTokenRepo authrepo.RefreshTokenRepository,
-	tokenProvider authprovider.TokenProvider,
-	cacheProvider providers.CacheProvider,
-	cfg *config.Config,
-	logger providers.LoggerProvider,
-) *LogoutUseCase {
-	return &LogoutUseCase{
-		refreshTokenRepo: refreshTokenRepo,
-		tokenProvider:    tokenProvider,
-		cacheProvider:    cacheProvider,
-		cfg:              cfg,
-		logger:           logger,
-	}
+func NewLogoutUseCase(blacklist authprovider.TokenBlacklist, refreshTokens authrepo.RefreshTokenRepository) usecase.UseCase[LogoutInput, usecase.None] {
+	return &LogoutUseCase{blacklist: blacklist, refreshTokens: refreshTokens}
 }
 
-// Execute logs out the user by blacklisting the current access token in Redis
-// (with TTL matching the token's remaining lifetime) and revoking all active
-// refresh tokens for this user in PostgreSQL.
-func (uc *LogoutUseCase) Execute(ctx context.Context, input LogoutInput) error {
-	ctx, span := authTracer.Start(ctx, "auth.logout")
-	defer span.End()
-
-	span.SetAttributes(
-		attribute.Int64("user.id", input.UserID),
-		attribute.String("token.id", input.TokenID),
-	)
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "Logout", "userId", input.UserID)
-
+func (uc *LogoutUseCase) Execute(ctx context.Context, input LogoutInput) (usecase.None, error) {
 	if input.UserID == 0 || input.TokenID == "" {
-		err := authdomain.MissingLogoutFields()
-		log.Warn("validation failed - missing user or token ID")
-		observability.RecordError(span, err)
-		return err
+		return usecase.None{}, authdomain.MissingLogoutFields()
 	}
 
-	// 1. Blacklist the access token in Redis with remaining TTL
-	blacklistKey := fmt.Sprintf("blacklist:%s", input.TokenID)
-	remainingTTL := time.Duration(uc.cfg.JWT.AccessExpiry) * time.Minute
+	now := time.Now()
 
-	if err := uc.cacheProvider.Set(ctx, blacklistKey, "1", remainingTTL); err != nil {
-		log.Error("failed to blacklist access token in cache", "error", err.Error(), "tokenId", input.TokenID)
-		observability.RecordError(span, err)
-		return authdomain.FailedToBlacklistToken()
+	// The access token stays blacklisted for as long as it would still be valid.
+	if ttl := input.TokenExpiresAt.Sub(now); ttl > 0 {
+		if err := uc.blacklist.Revoke(ctx, input.TokenID, ttl); err != nil {
+			return usecase.None{}, authdomain.FailedToBlacklistToken()
+		}
 	}
 
-	log.Debug("access token blacklisted", "tokenId", input.TokenID, "ttl", remainingTTL.String())
-
-	// 2. Revoke all active refresh tokens for this user in PG
-	if err := uc.refreshTokenRepo.RevokeByUserID(ctx, input.UserID); err != nil {
-		log.Error("failed to revoke refresh tokens", "error", err.Error(), "userId", input.UserID)
-		observability.RecordError(span, err)
-		return err
+	if err := uc.refreshTokens.RevokeAllForUser(ctx, input.UserID, now); err != nil {
+		return usecase.None{}, err
 	}
-
-	log.Info("user logged out successfully", "userId", input.UserID)
-	return nil
+	return usecase.None{}, nil
 }

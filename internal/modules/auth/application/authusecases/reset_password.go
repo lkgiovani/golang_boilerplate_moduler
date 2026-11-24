@@ -6,100 +6,54 @@ import (
 
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel/attribute"
-	"golang.org/x/crypto/bcrypt"
 )
 
-// ResetPasswordInput holds the reset token and new password.
+// ResetPasswordInput holds the reset token and the new password.
 type ResetPasswordInput struct {
-	Token       string `json:"token"`
-	NewPassword string `json:"new_password"`
+	Token       string
+	NewPassword string
 }
 
-// ResetPasswordUseCase validates a password reset token and updates the
-// user's password hash.
+// ResetPasswordUseCase spends a password reset token and sets the new
+// password, atomically: if the password is rejected the token stays usable.
 type ResetPasswordUseCase struct {
-	verificationRepo authrepo.VerificationTokenRepository
-	userRepo         usersrepo.UserRepository
-	logger           providers.LoggerProvider
+	verifications authrepo.VerificationTokenRepository
+	accounts      userscontract.Accounts
+	tx            providers.TxManager
 }
 
-// NewResetPasswordUseCase creates a new ResetPasswordUseCase.
 func NewResetPasswordUseCase(
-	verificationRepo authrepo.VerificationTokenRepository,
-	userRepo usersrepo.UserRepository,
-	logger providers.LoggerProvider,
-) *ResetPasswordUseCase {
-	return &ResetPasswordUseCase{
-		verificationRepo: verificationRepo,
-		userRepo:         userRepo,
-		logger:           logger,
-	}
+	verifications authrepo.VerificationTokenRepository,
+	accounts userscontract.Accounts,
+	tx providers.TxManager,
+) usecase.UseCase[ResetPasswordInput, usecase.None] {
+	return &ResetPasswordUseCase{verifications: verifications, accounts: accounts, tx: tx}
 }
 
-// Execute verifies the token and updates the user's password.
-func (uc *ResetPasswordUseCase) Execute(ctx context.Context, input ResetPasswordInput) error {
-	ctx, span := authTracer.Start(ctx, "auth.reset_password")
-	defer span.End()
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "ResetPassword")
-
+func (uc *ResetPasswordUseCase) Execute(ctx context.Context, input ResetPasswordInput) (usecase.None, error) {
 	if input.Token == "" || input.NewPassword == "" {
-		err := authdomain.MissingResetFields()
-		observability.RecordError(span, err)
-		return err
-	}
-	if len(input.NewPassword) < 8 {
-		err := authdomain.PasswordTooShort()
-		observability.RecordError(span, err)
-		return err
+		return usecase.None{}, authdomain.MissingResetFields()
 	}
 
-	record, err := uc.verificationRepo.GetPasswordResetByToken(ctx, input.Token)
-	if err != nil {
-		log.Warn("reset token not found")
-		observability.RecordError(span, err)
-		return authdomain.InvalidOrExpiredVerificationToken()
-	}
-
-	if record.Used {
-		err := authdomain.TokenAlreadyUsed()
-		observability.RecordError(span, err)
-		return err
-	}
-	if time.Now().After(record.ExpiresAt) {
-		err := authdomain.TokenExpired()
-		observability.RecordError(span, err)
-		return err
-	}
-
-	span.SetAttributes(attribute.Int64("user.id", record.UserID))
-
-	hashed, err := bcrypt.GenerateFromPassword([]byte(input.NewPassword), 12)
-	if err != nil {
-		log.Error("failed to hash password", "error", err.Error())
-		observability.RecordError(span, err)
-		return authdomain.FailedToHashPassword()
-	}
-
-	if err := uc.verificationRepo.MarkPasswordResetUsed(ctx, record.ID); err != nil {
-		log.Error("failed to mark reset token used", "error", err.Error())
-		observability.RecordError(span, err)
-		return err
-	}
-
-	if _, err := uc.userRepo.UpdateByID(ctx, record.UserID, map[string]any{
-		"password": string(hashed),
-	}); err != nil {
-		log.Error("failed to update password", "error", err.Error())
-		observability.RecordError(span, err)
-		return err
-	}
-
-	log.Info("password reset successfully", "userId", record.UserID)
-	return nil
+	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		token, err := uc.verifications.LockPasswordResetToken(ctx, input.Token)
+		if errs.IsNotFound(err) {
+			return authdomain.InvalidOrExpiredVerificationToken()
+		}
+		if err != nil {
+			return err
+		}
+		if err := token.Consume(time.Now()); err != nil {
+			return err
+		}
+		if err := uc.verifications.SavePasswordResetToken(ctx, token); err != nil {
+			return err
+		}
+		return uc.accounts.ResetPassword(ctx, token.UserID(), input.NewPassword)
+	})
+	return usecase.None{}, err
 }

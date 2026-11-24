@@ -2,65 +2,62 @@ package authusecases
 
 import (
 	"context"
+	"time"
 
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
-	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel/attribute"
+	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
+	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 )
 
 // ForgotPasswordInput holds the email requesting a reset.
 type ForgotPasswordInput struct {
-	Email string `json:"email"`
+	Email string
 }
 
-// ForgotPasswordUseCase creates a password reset token and dispatches the
-// email. To avoid user enumeration, missing users return nil without error.
+// ForgotPasswordUseCase creates a password reset token and emails the link.
+// Unknown emails succeed silently so the endpoint cannot be used to find out
+// which accounts exist.
 type ForgotPasswordUseCase struct {
-	userRepo usersrepo.UserRepository
-	sender   *VerificationSender
-	logger   providers.LoggerProvider
+	accounts      userscontract.Accounts
+	verifications authrepo.VerificationTokenRepository
+	mailer        authprovider.VerificationMailer
 }
 
-// NewForgotPasswordUseCase creates a new ForgotPasswordUseCase.
 func NewForgotPasswordUseCase(
-	userRepo usersrepo.UserRepository,
-	sender *VerificationSender,
-	logger providers.LoggerProvider,
-) *ForgotPasswordUseCase {
-	return &ForgotPasswordUseCase{
-		userRepo: userRepo,
-		sender:   sender,
-		logger:   logger,
-	}
+	accounts userscontract.Accounts,
+	verifications authrepo.VerificationTokenRepository,
+	mailer authprovider.VerificationMailer,
+) usecase.UseCase[ForgotPasswordInput, usecase.None] {
+	return &ForgotPasswordUseCase{accounts: accounts, verifications: verifications, mailer: mailer}
 }
 
-// Execute looks up the user (silently) and dispatches a reset email if found.
-func (uc *ForgotPasswordUseCase) Execute(ctx context.Context, input ForgotPasswordInput) error {
-	ctx, span := authTracer.Start(ctx, "auth.forgot_password")
-	defer span.End()
-	span.SetAttributes(attribute.String("user.email", input.Email))
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "ForgotPassword", "email", input.Email)
-
+func (uc *ForgotPasswordUseCase) Execute(ctx context.Context, input ForgotPasswordInput) (usecase.None, error) {
 	if input.Email == "" {
-		err := authdomain.MissingForgotEmail()
-		observability.RecordError(span, err)
-		return err
+		return usecase.None{}, authdomain.MissingForgotEmail()
 	}
 
-	user, err := uc.userRepo.GetByEmail(ctx, input.Email)
-	if err != nil || user == nil {
-		// Silent success — do not leak account existence.
-		log.Info("forgot password requested for unknown email")
-		return nil
+	account, err := uc.accounts.GetByEmail(ctx, input.Email)
+	if errs.IsNotFound(err) {
+		return usecase.None{}, nil
+	}
+	if err != nil {
+		return usecase.None{}, err
 	}
 
-	if err := uc.sender.SendPasswordReset(ctx, user.ID, user.Name, user.Email); err != nil {
-		observability.RecordError(span, err)
-		return err
+	resetToken, err := generateSecureToken()
+	if err != nil {
+		return usecase.None{}, authdomain.FailedToGenerateResetToken()
 	}
-	return nil
+	if err := uc.verifications.AddPasswordResetToken(ctx, authdomain.NewPasswordResetToken(account.ID, account.Email, resetToken, time.Now())); err != nil {
+		return usecase.None{}, err
+	}
+
+	recipient := authprovider.Recipient{Name: account.Name, Email: account.Email}
+	if err := uc.mailer.SendPasswordReset(ctx, recipient, resetToken); err != nil {
+		return usecase.None{}, authdomain.FailedToSendResetEmail()
+	}
+	return usecase.None{}, nil
 }

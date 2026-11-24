@@ -12,10 +12,6 @@ func MissingRegistrationFields() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "Name, email and password are required")
 }
 
-func PasswordTooShort() *errs.Error {
-	return errs.Errorf(errs.EBADREQUEST, "Password must be at least 8 characters")
-}
-
 func MissingRefreshToken() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "Refresh token is required")
 }
@@ -26,10 +22,6 @@ func MissingLogoutFields() *errs.Error {
 
 func MissingPasswordFields() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "Current and new password are required")
-}
-
-func NewPasswordTooShort() *errs.Error {
-	return errs.Errorf(errs.EBADREQUEST, "New password must be at least 8 characters")
 }
 
 func MissingResetFields() *errs.Error {
@@ -49,18 +41,6 @@ func InvalidRequestBody() *errs.Error {
 }
 
 // Authentication errors (EUNAUTHORIZED = 401)
-
-func InvalidCredentials() *errs.Error {
-	return errs.Errorf(errs.EUNAUTHORIZED, "invalid credentials")
-}
-
-func AccountDisabled() *errs.Error {
-	return errs.Errorf(errs.EUNAUTHORIZED, "account disabled")
-}
-
-func CurrentPasswordIncorrect() *errs.Error {
-	return errs.Errorf(errs.EUNAUTHORIZED, "Current password is incorrect")
-}
 
 func InvalidRefreshToken() *errs.Error {
 	return errs.Errorf(errs.EUNAUTHORIZED, "invalid refresh token")
@@ -102,26 +82,20 @@ func MissingTokenIdentity() *errs.Error {
 	return errs.Errorf(errs.EUNAUTHORIZED, "missing token identity")
 }
 
-// Not-found (ENOTFOUND = 404)
+// Forbidden (EFORBIDDEN = 403)
 
-func UserNotFound() *errs.Error {
-	return errs.Errorf(errs.ENOTFOUND, "User not found")
+// AccountBlocked is returned while the account is under a security block.
+func AccountBlocked(reason string) *errs.Error {
+	if reason == "" {
+		return errs.Errorf(errs.EFORBIDDEN, "account blocked")
+	}
+	return errs.Errorf(errs.EFORBIDDEN, "account blocked: %s", reason)
 }
+
+// Not-found (ENOTFOUND = 404)
 
 func InvalidOrExpiredVerificationToken() *errs.Error {
 	return errs.Errorf(errs.ENOTFOUND, "Invalid or expired token")
-}
-
-func RefreshTokenStorageNotFound() *errs.Error {
-	return errs.Errorf(errs.ENOTFOUND, "Refresh token not found")
-}
-
-func EmailVerificationTokenNotFound() *errs.Error {
-	return errs.Errorf(errs.ENOTFOUND, "Email verification token not found")
-}
-
-func PasswordResetTokenNotFound() *errs.Error {
-	return errs.Errorf(errs.ENOTFOUND, "Password reset token not found")
 }
 
 // Token lifecycle conflicts (per RESEARCH F-05 semantic mapping)
@@ -136,12 +110,6 @@ func TokenExpired() *errs.Error {
 	return errs.Errorf(errs.EEXPIRED, "Token has expired")
 }
 
-// NoLocalPassword maps to EPRECONDITION (412) — the user exists but their
-// account shape makes the requested operation impossible.
-func NoLocalPassword() *errs.Error {
-	return errs.Errorf(errs.EPRECONDITION, "User has no local password")
-}
-
 // Internal errors (EINTERNAL = 500) — all Reportable=true per
 // RESEARCH Open Question 3.
 
@@ -150,16 +118,8 @@ func reportable(e *errs.Error) *errs.Error {
 	return e
 }
 
-func FailedToHashPassword() *errs.Error {
-	return reportable(errs.Errorf(errs.EINTERNAL, "failed to hash password"))
-}
-
 func FailedToGenerateTokens() *errs.Error {
 	return reportable(errs.Errorf(errs.EINTERNAL, "failed to generate tokens"))
-}
-
-func FailedToExtractTokenClaims() *errs.Error {
-	return reportable(errs.Errorf(errs.EINTERNAL, "failed to extract token claims"))
 }
 
 func FailedToRotateToken() *errs.Error {
@@ -188,4 +148,18 @@ func FailedToGenerateResetToken() *errs.Error {
 
 func FailedToSendResetEmail() *errs.Error {
 	return reportable(errs.Errorf(errs.EINTERNAL, "failed to send reset email"))
+}
+
+// Storage lookups (used by repositories)
+
+func RefreshTokenStorageNotFound() *errs.Error {
+	return errs.Errorf(errs.ENOTFOUND, "Refresh token not found")
+}
+
+func EmailVerificationTokenNotFound() *errs.Error {
+	return errs.Errorf(errs.ENOTFOUND, "Email verification token not found")
+}
+
+func PasswordResetTokenNotFound() *errs.Error {
+	return errs.Errorf(errs.ENOTFOUND, "Password reset token not found")
 }

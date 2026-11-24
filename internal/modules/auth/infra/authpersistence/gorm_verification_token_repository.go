@@ -3,158 +3,108 @@ package authpersistence
 import (
 	"context"
 	"errors"
-	"time"
 
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/shared/domain/errs"
+	"golang_boilerplate_module/internal/shared/infra/persistence"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
-
-var verificationTracer = otel.Tracer("auth.verification_repository")
 
 // GORMVerificationTokenRepository implements authrepo.VerificationTokenRepository using GORM.
 type GORMVerificationTokenRepository struct {
 	db *gorm.DB
 }
 
-// NewGORMVerificationTokenRepository creates a new GORM-backed verification token repository.
 func NewGORMVerificationTokenRepository(db *gorm.DB) authrepo.VerificationTokenRepository {
 	return &GORMVerificationTokenRepository{db: db}
 }
 
-func wrapVerificationInternal(err error, op string) *errs.Error {
-	e := errs.Wrap(errs.EINTERNAL, err, "verification_token_repository.%s failed", op)
-	e.Reportable = true
-	return e
-}
+const verificationRepo = "verification_token_repository"
 
-func (r *GORMVerificationTokenRepository) CreateEmailToken(ctx context.Context, token *authdomain.EmailVerificationToken) error {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.CreateEmailToken")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) AddEmailToken(ctx context.Context, token *authdomain.EmailVerificationToken) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.AddEmailToken")
+	defer end(&err)
 
-	span.SetAttributes(
-		attribute.Int64("token.user_id", token.UserID),
-		attribute.String("token.email", token.Email),
-	)
-
-	if err := r.db.WithContext(ctx).Create(token).Error; err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return wrapVerificationInternal(err, "CreateEmailToken")
+	if dbErr := persistence.Conn(ctx, r.db).Create(emailTokenToModel(token)).Error; dbErr != nil {
+		return wrapInternal(dbErr, verificationRepo, "AddEmailToken")
 	}
-
-	span.SetStatus(codes.Ok, "created")
 	return nil
 }
 
-func (r *GORMVerificationTokenRepository) GetEmailTokenByToken(ctx context.Context, token string) (*authdomain.EmailVerificationToken, error) {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.GetEmailTokenByToken")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) LockEmailToken(ctx context.Context, token string) (found *authdomain.EmailVerificationToken, err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.LockEmailToken")
+	defer end(&err)
 
-	span.SetAttributes(attribute.String("db.operation", "GetEmailTokenByToken"))
-
-	var t authdomain.EmailVerificationToken
-	err := r.db.WithContext(ctx).Where("token = ?", token).First(&t).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
+	var model emailVerificationTokenModel
+	dbErr := persistence.Conn(ctx, r.db).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("token = ?", token).
+		First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, authdomain.EmailVerificationTokenNotFound()
 	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapVerificationInternal(err, "GetEmailTokenByToken")
+	if dbErr != nil {
+		return nil, wrapInternal(dbErr, verificationRepo, "LockEmailToken")
 	}
-
-	span.SetStatus(codes.Ok, "found")
-	return &t, nil
+	return emailTokenToDomain(&model), nil
 }
 
-func (r *GORMVerificationTokenRepository) MarkEmailTokenUsed(ctx context.Context, id int64) error {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.MarkEmailTokenUsed")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) SaveEmailToken(ctx context.Context, token *authdomain.EmailVerificationToken) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.SaveEmailToken")
+	defer end(&err)
 
-	span.SetAttributes(attribute.Int64("token.id", id))
-
-	now := time.Now()
-	result := r.db.WithContext(ctx).
-		Model(&authdomain.EmailVerificationToken{}).
-		Where("id = ?", id).
-		Updates(map[string]any{"used": true, "verified_at": now})
-
+	model := emailTokenToModel(token)
+	result := persistence.Conn(ctx, r.db).Model(model).Select("*").Omit("created_at").Where("id = ?", model.ID).Updates(model)
 	if result.Error != nil {
-		span.SetStatus(codes.Error, result.Error.Error())
-		span.RecordError(result.Error)
-		return wrapVerificationInternal(result.Error, "MarkEmailTokenUsed")
+		return wrapInternal(result.Error, verificationRepo, "SaveEmailToken")
 	}
-
-	span.SetStatus(codes.Ok, "marked used")
+	if result.RowsAffected == 0 {
+		return authdomain.EmailVerificationTokenNotFound()
+	}
 	return nil
 }
 
-func (r *GORMVerificationTokenRepository) CreatePasswordResetToken(ctx context.Context, token *authdomain.PasswordResetToken) error {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.CreatePasswordResetToken")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) AddPasswordResetToken(ctx context.Context, token *authdomain.PasswordResetToken) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.AddPasswordResetToken")
+	defer end(&err)
 
-	span.SetAttributes(
-		attribute.Int64("token.user_id", token.UserID),
-		attribute.String("token.email", token.Email),
-	)
-
-	if err := r.db.WithContext(ctx).Create(token).Error; err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return wrapVerificationInternal(err, "CreatePasswordResetToken")
+	if dbErr := persistence.Conn(ctx, r.db).Create(resetTokenToModel(token)).Error; dbErr != nil {
+		return wrapInternal(dbErr, verificationRepo, "AddPasswordResetToken")
 	}
-
-	span.SetStatus(codes.Ok, "created")
 	return nil
 }
 
-func (r *GORMVerificationTokenRepository) GetPasswordResetByToken(ctx context.Context, token string) (*authdomain.PasswordResetToken, error) {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.GetPasswordResetByToken")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) LockPasswordResetToken(ctx context.Context, token string) (found *authdomain.PasswordResetToken, err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.LockPasswordResetToken")
+	defer end(&err)
 
-	span.SetAttributes(attribute.String("db.operation", "GetPasswordResetByToken"))
-
-	var t authdomain.PasswordResetToken
-	err := r.db.WithContext(ctx).Where("token = ?", token).First(&t).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
+	var model passwordResetTokenModel
+	dbErr := persistence.Conn(ctx, r.db).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("token = ?", token).
+		First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, authdomain.PasswordResetTokenNotFound()
 	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapVerificationInternal(err, "GetPasswordResetByToken")
+	if dbErr != nil {
+		return nil, wrapInternal(dbErr, verificationRepo, "LockPasswordResetToken")
 	}
-
-	span.SetStatus(codes.Ok, "found")
-	return &t, nil
+	return resetTokenToDomain(&model), nil
 }
 
-func (r *GORMVerificationTokenRepository) MarkPasswordResetUsed(ctx context.Context, id int64) error {
-	ctx, span := verificationTracer.Start(ctx, "GORMVerificationTokenRepository.MarkPasswordResetUsed")
-	defer span.End()
+func (r *GORMVerificationTokenRepository) SavePasswordResetToken(ctx context.Context, token *authdomain.PasswordResetToken) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.SavePasswordResetToken")
+	defer end(&err)
 
-	span.SetAttributes(attribute.Int64("token.id", id))
-
-	now := time.Now()
-	result := r.db.WithContext(ctx).
-		Model(&authdomain.PasswordResetToken{}).
-		Where("id = ?", id).
-		Updates(map[string]any{"used": true, "used_at": now})
-
+	model := resetTokenToModel(token)
+	result := persistence.Conn(ctx, r.db).Model(model).Select("*").Omit("created_at").Where("id = ?", model.ID).Updates(model)
 	if result.Error != nil {
-		span.SetStatus(codes.Error, result.Error.Error())
-		span.RecordError(result.Error)
-		return wrapVerificationInternal(result.Error, "MarkPasswordResetUsed")
+		return wrapInternal(result.Error, verificationRepo, "SavePasswordResetToken")
 	}
-
-	span.SetStatus(codes.Ok, "marked used")
+	if result.RowsAffected == 0 {
+		return authdomain.PasswordResetTokenNotFound()
+	}
 	return nil
 }

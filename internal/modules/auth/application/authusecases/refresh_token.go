@@ -4,195 +4,145 @@ import (
 	"context"
 	"time"
 
-	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/modules/auth/infra/authproviders"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
+	"golang_boilerplate_module/internal/modules/security/securitycontract"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 // RefreshTokenInput holds the data required to rotate a refresh token.
 type RefreshTokenInput struct {
-	RefreshToken string `json:"refresh_token"`
-	DeviceID     string `json:"device_id"`
-	UserAgent    string
-	IPAddress    string
+	RefreshToken string
+	Client       ClientInfo
 }
 
-// RefreshTokenOutput holds the result of a successful token rotation.
-type RefreshTokenOutput struct {
-	TokenPair authdomain.TokenPair `json:"token_pair"`
-}
-
-// RefreshTokenUseCase handles refresh token rotation with family-based
-// theft detection. If a previously-used token is replayed, the entire
-// token family is revoked to protect the user.
+// RefreshTokenUseCase exchanges a refresh token for a new pair. Each token
+// can be exchanged once; a replay revokes the whole family.
 type RefreshTokenUseCase struct {
-	userRepo         usersrepo.UserRepository
-	refreshTokenRepo authrepo.RefreshTokenRepository
-	tokenProvider    authprovider.TokenProvider
-	cfg              *config.Config
-	logger           providers.LoggerProvider
+	accounts      userscontract.Accounts
+	blocks        securitycontract.BlockChecker
+	reporter      securitycontract.ActivityReporter
+	tokens        authprovider.TokenProvider
+	refreshTokens authrepo.RefreshTokenRepository
+	sessions      sessionIssuer
+	tx            providers.TxManager
+	logger        providers.LoggerProvider
 }
 
-// NewRefreshTokenUseCase creates a new RefreshTokenUseCase with all required dependencies.
 func NewRefreshTokenUseCase(
-	userRepo usersrepo.UserRepository,
-	refreshTokenRepo authrepo.RefreshTokenRepository,
-	tokenProvider authprovider.TokenProvider,
-	cfg *config.Config,
+	accounts userscontract.Accounts,
+	blocks securitycontract.BlockChecker,
+	reporter securitycontract.ActivityReporter,
+	tokens authprovider.TokenProvider,
+	refreshTokens authrepo.RefreshTokenRepository,
+	tx providers.TxManager,
 	logger providers.LoggerProvider,
-) *RefreshTokenUseCase {
+) usecase.UseCase[RefreshTokenInput, TokensOutput] {
 	return &RefreshTokenUseCase{
-		userRepo:         userRepo,
-		refreshTokenRepo: refreshTokenRepo,
-		tokenProvider:    tokenProvider,
-		cfg:              cfg,
-		logger:           logger,
+		accounts:      accounts,
+		blocks:        blocks,
+		reporter:      reporter,
+		tokens:        tokens,
+		refreshTokens: refreshTokens,
+		sessions:      sessionIssuer{tokens: tokens, refreshTokens: refreshTokens},
+		tx:            tx,
+		logger:        logger,
 	}
 }
 
-// Execute validates the incoming refresh token, performs theft detection,
-// rotates the token (marking old as used), and returns a new token pair.
-func (uc *RefreshTokenUseCase) Execute(ctx context.Context, input RefreshTokenInput) (RefreshTokenOutput, error) {
-	ctx, span := authTracer.Start(ctx, "auth.refresh_token")
-	defer span.End()
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "RefreshToken")
-
-	// 1. Validate refresh token JWT and extract claims
+func (uc *RefreshTokenUseCase) Execute(ctx context.Context, input RefreshTokenInput) (TokensOutput, error) {
 	if input.RefreshToken == "" {
-		err := authdomain.MissingRefreshToken()
-		log.Warn("validation failed - missing refresh token")
-		observability.RecordError(span, err)
-		return RefreshTokenOutput{}, err
+		return TokensOutput{}, authdomain.MissingRefreshToken()
 	}
-
-	userID, _, err := uc.tokenProvider.ValidateRefreshToken(input.RefreshToken)
+	claims, err := uc.tokens.ValidateRefreshToken(input.RefreshToken)
 	if err != nil {
-		authErr := authdomain.InvalidRefreshToken()
-		log.Warn("invalid refresh token JWT", "error", err.Error())
-		observability.RecordError(span, authErr)
-		return RefreshTokenOutput{}, authErr
+		return TokensOutput{}, authdomain.InvalidRefreshToken()
 	}
 
-	span.SetAttributes(attribute.Int64("user.id", userID))
+	var (
+		out    TokensOutput
+		replay *replayedToken
+	)
+	now := time.Now()
 
-	// 2. Hash the token and look up in PG
-	tokenHash := authproviders.HashToken(input.RefreshToken)
-	storedToken, err := uc.refreshTokenRepo.GetByTokenHash(ctx, tokenHash)
-	if err != nil || storedToken == nil {
-		authErr := authdomain.RefreshTokenNotFound()
-		log.Warn("refresh token not found in database")
-		observability.RecordError(span, authErr)
-		return RefreshTokenOutput{}, authErr
-	}
-
-	span.SetAttributes(attribute.String("token.family_id", storedToken.FamilyID.String()))
-
-	// 3. Check if token is already revoked
-	if storedToken.RevokedAt != nil {
-		authErr := authdomain.RefreshTokenRevoked()
-		log.Warn("attempt to use revoked refresh token", "tokenId", storedToken.ID.String())
-		observability.RecordError(span, authErr)
-		return RefreshTokenOutput{}, authErr
-	}
-
-	// 4. THEFT DETECTION: if token was already used, someone is replaying it
-	if storedToken.Used {
-		log.Warn("theft detected - refresh token replay attempt, revoking entire family",
-			"tokenId", storedToken.ID.String(),
-			"familyId", storedToken.FamilyID.String(),
-			"userId", storedToken.UserID,
-		)
-
-		// Revoke the entire token family to protect the user
-		if err := uc.refreshTokenRepo.RevokeByFamilyID(ctx, storedToken.FamilyID); err != nil {
-			log.Error("failed to revoke token family after theft detection", "error", err.Error())
+	// The stored token is locked for the whole exchange, so of N concurrent
+	// requests with the same token exactly one rotates it.
+	err = uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		stored, err := uc.refreshTokens.LockByTokenHash(ctx, authdomain.HashToken(input.RefreshToken))
+		if errs.IsNotFound(err) {
+			return authdomain.RefreshTokenNotFound()
+		}
+		if err != nil {
+			return err
 		}
 
-		authErr := authdomain.TokenReuseDetected()
-		observability.RecordError(span, authErr)
-		return RefreshTokenOutput{}, authErr
-	}
+		if err := stored.Consume(now); err != nil {
+			if !stored.ReplayDetected() {
+				return err
+			}
+			// Theft: condemn the family. Returning nil commits the revocation;
+			// the rejection is reported after the transaction.
+			replay = &replayedToken{userID: stored.UserID(), familyID: stored.FamilyID().String()}
+			return uc.refreshTokens.RevokeFamily(ctx, stored.FamilyID(), now)
+		}
 
-	// 5. Mark old token as used
-	if err := uc.refreshTokenRepo.MarkUsed(ctx, storedToken.ID); err != nil {
-		log.Error("failed to mark refresh token as used", "error", err.Error())
-		observability.RecordError(span, err)
-		return RefreshTokenOutput{}, authdomain.FailedToRotateToken()
-	}
+		account, err := uc.accounts.Get(ctx, claims.UserID)
+		if errs.IsNotFound(err) {
+			return authdomain.UserNotFoundForAuth()
+		}
+		if err != nil {
+			return err
+		}
+		if err := ensureNotBlocked(ctx, uc.blocks, account.ID); err != nil {
+			return err
+		}
 
-	// 6. Get user info for new token claims
-	user, err := uc.userRepo.GetByID(ctx, userID)
-	if err != nil || user == nil {
-		authErr := authdomain.UserNotFoundForAuth()
-		log.Warn("user not found during token refresh", "userId", userID)
-		observability.RecordError(span, authErr)
-		return RefreshTokenOutput{}, authErr
-	}
-
-	// 7. Generate new token pair
-	newTokenPair, err := uc.tokenProvider.GenerateTokenPair(authdomain.TokenClaims{
-		UserID:        user.ID,
-		Email:         user.Email,
-		Admin:         user.Admin,
-		EmailVerified: user.EmailVerified,
+		if err := uc.refreshTokens.Save(ctx, stored); err != nil {
+			return authdomain.FailedToRotateToken()
+		}
+		out, err = uc.sessions.issue(ctx, account, input.Client, stored, now)
+		return err
 	})
 	if err != nil {
-		log.Error("failed to generate new token pair", "error", err.Error())
-		observability.RecordError(span, err)
-		return RefreshTokenOutput{}, authdomain.FailedToGenerateTokens()
+		return TokensOutput{}, err
 	}
 
-	// 8. Extract JTI from new refresh token
-	_, newJTI, err := uc.tokenProvider.ValidateRefreshToken(newTokenPair.RefreshToken)
-	if err != nil {
-		log.Error("failed to extract new refresh token JTI", "error", err.Error())
-		observability.RecordError(span, err)
-		return RefreshTokenOutput{}, authdomain.FailedToExtractTokenClaims()
+	if replay != nil {
+		uc.reportReplay(ctx, replay, input.Client)
+		return TokensOutput{}, authdomain.TokenReuseDetected()
 	}
+	return out, nil
+}
 
-	// 9. Create new refresh token in PG with same family, linked to old token
-	deviceID := input.DeviceID
-	if deviceID == "" {
-		deviceID = storedToken.DeviceID
+type replayedToken struct {
+	userID   int64
+	familyID string
+}
+
+func (uc *RefreshTokenUseCase) reportReplay(ctx context.Context, replay *replayedToken, client ClientInfo) {
+	log := uc.logger.WithContext(ctx)
+	log.Warn("refresh token replay detected, family revoked", "userId", replay.userID, "familyId", replay.familyID)
+
+	activity := securitycontract.Activity{
+		UserID:   replay.userID,
+		Type:     securitycontract.ActivityUnauthorizedAccess,
+		Severity: securitycontract.SeverityCritical,
+		Endpoint: "auth.refresh_token",
 	}
-
-	oldTokenID := storedToken.ID
-	newRefreshToken := &authdomain.RefreshToken{
-		ID:          uuid.New(),
-		UserID:      user.ID,
-		UserEmail:   user.Email,
-		DeviceID:    deviceID,
-		JTI:         newJTI,
-		FamilyID:    storedToken.FamilyID, // Same family for rotation chain
-		TokenHash:   authproviders.HashToken(newTokenPair.RefreshToken),
-		ExpiresAt:   time.Now().Add(time.Duration(uc.cfg.JWT.RefreshExpiry) * 24 * time.Hour),
-		CreatedAt:   time.Now(),
-		RotatedFrom: &oldTokenID,
-		UserAgent:   nilIfEmpty(input.UserAgent),
-		IPAddress:   nilIfEmpty(input.IPAddress),
+	if client.IPAddress != "" {
+		activity.IPAddress = &client.IPAddress
 	}
-
-	if err := uc.refreshTokenRepo.Create(ctx, newRefreshToken); err != nil {
-		log.Error("failed to store rotated refresh token", "error", err.Error())
-		observability.RecordError(span, err)
-		return RefreshTokenOutput{}, err
+	if client.UserAgent != "" {
+		activity.UserAgent = &client.UserAgent
 	}
-
-	log.Info("refresh token rotated successfully",
-		"userId", user.ID,
-		"familyId", storedToken.FamilyID.String(),
-	)
-
-	return RefreshTokenOutput{
-		TokenPair: *newTokenPair,
-	}, nil
+	if account, err := uc.accounts.Get(ctx, replay.userID); err == nil {
+		activity.UserIsAdmin = account.Admin
+	}
+	if err := uc.reporter.Report(ctx, activity); err != nil {
+		log.Warn("failed to report refresh token replay", "userId", replay.userID, "error", err.Error())
+	}
 }

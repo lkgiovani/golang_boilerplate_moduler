@@ -4,200 +4,98 @@ import (
 	"context"
 	"time"
 
-	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
-	"golang_boilerplate_module/internal/modules/auth/infra/authproviders"
-	"golang_boilerplate_module/internal/modules/users/usersdomain"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"github.com/google/uuid"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"golang.org/x/crypto/bcrypt"
 )
-
-var authTracer = otel.Tracer("auth")
 
 // RegisterInput holds the data required to register a new user.
 type RegisterInput struct {
-	Name      string `json:"name"`
-	Email     string `json:"email"`
-	Password  string `json:"password"`
-	DeviceID  string `json:"device_id"`
-	UserAgent string
-	IPAddress string
+	Name     string
+	Email    string
+	Password string
+	Client   ClientInfo
 }
 
-// RegisterOutput holds the result of a successful registration.
-type RegisterOutput struct {
-	User      usersdomain.User     `json:"user"`
-	TokenPair authdomain.TokenPair `json:"token_pair"`
-}
-
-// RegisterUseCase handles new user registration with password hashing
-// and initial refresh token creation.
+// RegisterUseCase creates the account, opens its first session and sends the
+// email confirmation link.
 type RegisterUseCase struct {
-	userRepo           usersrepo.UserRepository
-	refreshTokenRepo   authrepo.RefreshTokenRepository
-	tokenProvider      authprovider.TokenProvider
-	verificationSender *VerificationSender
-	cfg                *config.Config
-	logger             providers.LoggerProvider
+	accounts      userscontract.Accounts
+	sessions      sessionIssuer
+	verifications authrepo.VerificationTokenRepository
+	mailer        authprovider.VerificationMailer
+	tx            providers.TxManager
+	logger        providers.LoggerProvider
 }
 
-// NewRegisterUseCase creates a new RegisterUseCase with all required dependencies.
 func NewRegisterUseCase(
-	userRepo usersrepo.UserRepository,
-	refreshTokenRepo authrepo.RefreshTokenRepository,
-	tokenProvider authprovider.TokenProvider,
-	verificationSender *VerificationSender,
-	cfg *config.Config,
+	accounts userscontract.Accounts,
+	tokens authprovider.TokenProvider,
+	refreshTokens authrepo.RefreshTokenRepository,
+	verifications authrepo.VerificationTokenRepository,
+	mailer authprovider.VerificationMailer,
+	tx providers.TxManager,
 	logger providers.LoggerProvider,
-) *RegisterUseCase {
+) usecase.UseCase[RegisterInput, SessionOutput] {
 	return &RegisterUseCase{
-		userRepo:           userRepo,
-		refreshTokenRepo:   refreshTokenRepo,
-		tokenProvider:      tokenProvider,
-		verificationSender: verificationSender,
-		cfg:                cfg,
-		logger:             logger,
+		accounts:      accounts,
+		sessions:      sessionIssuer{tokens: tokens, refreshTokens: refreshTokens},
+		verifications: verifications,
+		mailer:        mailer,
+		tx:            tx,
+		logger:        logger,
 	}
 }
 
-// Execute registers a new user, hashes the password with bcrypt, generates a
-// token pair, and stores the refresh token in PostgreSQL with family-based tracking.
-func (uc *RegisterUseCase) Execute(ctx context.Context, input RegisterInput) (RegisterOutput, error) {
-	ctx, span := authTracer.Start(ctx, "auth.register")
-	defer span.End()
-
-	span.SetAttributes(attribute.String("user.email", input.Email))
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With("usecase", "Register", "email", input.Email)
-
-	// 1. Validate required fields
+func (uc *RegisterUseCase) Execute(ctx context.Context, input RegisterInput) (SessionOutput, error) {
 	if input.Name == "" || input.Email == "" || input.Password == "" {
-		err := authdomain.MissingRegistrationFields()
-		log.Warn("validation failed - missing required fields")
-		observability.RecordError(span, err)
-		return RegisterOutput{}, err
+		return SessionOutput{}, authdomain.MissingRegistrationFields()
 	}
 
-	if len(input.Password) < 8 {
-		err := authdomain.PasswordTooShort()
-		log.Warn("validation failed - password too short")
-		observability.RecordError(span, err)
-		return RegisterOutput{}, err
-	}
-
-	// 2. Check email uniqueness
-	existing, _ := uc.userRepo.GetByEmail(ctx, input.Email)
-	if existing != nil {
-		err := usersdomain.EmailTaken(input.Email)
-		log.Warn("email already in use", "email", input.Email)
-		observability.RecordError(span, err)
-		return RegisterOutput{}, err
-	}
-
-	// 3. Hash password with bcrypt cost 12
-	hashedBytes, err := bcrypt.GenerateFromPassword([]byte(input.Password), 12)
+	confirmationToken, err := generateSecureToken()
 	if err != nil {
-		log.Error("failed to hash password", "error", err.Error())
-		observability.RecordError(span, err)
-		return RegisterOutput{}, authdomain.FailedToHashPassword()
-	}
-	hashedPassword := string(hashedBytes)
-
-	// 4. Create user
-	user := &usersdomain.User{
-		Name:          input.Name,
-		Email:         input.Email,
-		Password:      &hashedPassword,
-		Active:        true,
-		Source:        "LOCAL",
-		EmailVerified: false,
+		return SessionOutput{}, authdomain.FailedToGenerateVerificationToken()
 	}
 
-	created, err := uc.userRepo.Add(ctx, user)
-	if err != nil {
-		log.Error("failed to create user", "error", err.Error())
-		observability.RecordError(span, err)
-		return RegisterOutput{}, err
-	}
+	var out SessionOutput
+	now := time.Now()
 
-	span.SetAttributes(attribute.Int64("user.id", created.ID))
+	// Account, first session and confirmation token are created together or not at all.
+	err = uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		account, err := uc.accounts.Register(ctx, userscontract.RegisterInput{
+			Name:     input.Name,
+			Email:    input.Email,
+			Password: input.Password,
+		})
+		if err != nil {
+			return err
+		}
 
-	// 5. Generate token pair
-	tokenPair, err := uc.tokenProvider.GenerateTokenPair(authdomain.TokenClaims{
-		UserID:        created.ID,
-		Email:         created.Email,
-		Admin:         created.Admin,
-		EmailVerified: created.EmailVerified,
+		tokens, err := uc.sessions.issue(ctx, account, input.Client, nil, now)
+		if err != nil {
+			return err
+		}
+
+		if err := uc.verifications.AddEmailToken(ctx, authdomain.NewEmailVerificationToken(account.ID, account.Email, confirmationToken, now)); err != nil {
+			return err
+		}
+
+		out = SessionOutput{Account: account, Tokens: tokens}
+		return nil
 	})
 	if err != nil {
-		log.Error("failed to generate token pair", "error", err.Error())
-		observability.RecordError(span, err)
-		return RegisterOutput{}, authdomain.FailedToGenerateTokens()
+		return SessionOutput{}, err
 	}
 
-	// 6. Create refresh token in PG with family tracking
-	deviceID := input.DeviceID
-	if deviceID == "" {
-		deviceID = "unknown"
+	// The email goes out only after the commit; a broken SMTP must not undo
+	// the registration, so the failure is logged and swallowed.
+	recipient := authprovider.Recipient{Name: out.Account.Name, Email: out.Account.Email}
+	if err := uc.mailer.SendEmailConfirmation(ctx, recipient, confirmationToken); err != nil {
+		uc.logger.WithContext(ctx).Warn("failed to send verification email", "userId", out.Account.ID, "error", err.Error())
 	}
 
-	// Extract JTI from the refresh token
-	_, jti, err := uc.tokenProvider.ValidateRefreshToken(tokenPair.RefreshToken)
-	if err != nil {
-		log.Error("failed to extract refresh token JTI", "error", err.Error())
-		observability.RecordError(span, err)
-		return RegisterOutput{}, authdomain.FailedToExtractTokenClaims()
-	}
-
-	refreshToken := &authdomain.RefreshToken{
-		ID:        uuid.New(),
-		UserID:    created.ID,
-		UserEmail: created.Email,
-		DeviceID:  deviceID,
-		JTI:       jti,
-		FamilyID:  uuid.New(),
-		TokenHash: authproviders.HashToken(tokenPair.RefreshToken),
-		ExpiresAt: time.Now().Add(time.Duration(uc.cfg.JWT.RefreshExpiry) * 24 * time.Hour),
-		CreatedAt: time.Now(),
-		UserAgent: nilIfEmpty(input.UserAgent),
-		IPAddress: nilIfEmpty(input.IPAddress),
-	}
-
-	// 7. Save refresh token
-	if err := uc.refreshTokenRepo.Create(ctx, refreshToken); err != nil {
-		log.Error("failed to store refresh token", "error", err.Error())
-		observability.RecordError(span, err)
-		return RegisterOutput{}, err
-	}
-
-	// 8. Dispatch email verification (non-fatal — log and continue on failure
-	// so a broken SMTP does not prevent registration).
-	if uc.verificationSender != nil {
-		if err := uc.verificationSender.SendEmailVerification(ctx, created.ID, created.Name, created.Email); err != nil {
-			log.Warn("failed to send verification email", "error", err.Error())
-		}
-	}
-
-	log.Info("user registered successfully", "userId", created.ID)
-
-	return RegisterOutput{
-		User:      *created,
-		TokenPair: *tokenPair,
-	}, nil
-}
-
-// nilIfEmpty returns a pointer to the string if non-empty, or nil otherwise.
-func nilIfEmpty(s string) *string {
-	if s == "" {
-		return nil
-	}
-	return &s
+	return out, nil
 }
