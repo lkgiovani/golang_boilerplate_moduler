@@ -26,40 +26,80 @@
 
 ## Arquitetura
 
-**Clean Architecture** organizada por modulos de negocio. Cada modulo contem suas proprias camadas sem cruzar limites de dominio.
+Monolito modular com **Clean Architecture** dentro de cada modulo. As regras abaixo sao verificadas por teste (`internal/archtest`), entao quebrar uma delas quebra o build.
 
 ```
 internal/
-├── bootstrap/          # Composicao do app Fiber + wiring fx (root)
-├── config/             # Configuracao via variaveis de ambiente
-├── shared/             # Infraestrutura e abstracoes reutilizaveis
+├── bootstrap/            # Composition root: Fiber + wiring fx
+├── config/               # Configuracao via variaveis de ambiente
+├── archtest/             # Teste das regras de dependencia
+├── shared/
+│   ├── application/usecase/   # Porta UseCase[In, Out] (input port de todo caso de uso)
 │   ├── domain/
-│   │   ├── exceptions/ # DomainError + construtores tipados
-│   │   ├── providers/  # Interfaces: LoggerProvider, CacheProvider, EmailProvider
-│   │   └── repositories/ # GenericRepository[T, ID]
+│   │   ├── errs/              # Erro unico com codigo (sem nada de HTTP)
+│   │   └── providers/         # Portas tecnicas: Logger, Cache, Email, TxManager
 │   └── infra/
-│       ├── http/middleware/  # ErrorHandler, RequestID, HTTPMetrics
-│       ├── persistence/      # GORM + Redis connections
-│       ├── providers/        # Logger (Zap), Cache (Redis), Email (SMTP)
-│       └── telemetry/        # OpenTelemetry setup
+│       ├── http/              # httpauth (principal autenticado), httperr (codigo -> status), middleware
+│       ├── observability/     # Decorator de use case: span, erro, log
+│       ├── persistence/       # GORM, TxManager (transacao no context), Redis
+│       ├── providers/         # Zap, Redis, SMTP
+│       └── wiring/            # Helper fx que registra um use case ja decorado
 ├── modules/
-│   ├── auth/           # Autenticacao (JWT, refresh tokens, middleware)
-│   ├── health/         # Health checks (liveness + readiness)
-│   ├── security/       # Monitoramento de seguranca (suspicious activities, blocks)
-│   └── users/          # Gestao de usuarios
-└── test/
-    └── integration/    # Testes e2e com PostgreSQL + Redis via testcontainers
+│   ├── users/            # Contas: perfil e credenciais
+│   ├── auth/             # Sessoes: tokens, refresh com rotacao, verificacao de email
+│   ├── security/         # Atividades suspeitas e bloqueio de conta
+│   ├── plans/            # Planos, assinaturas, webhooks de pagamento
+│   ├── payments/         # Adaptadores de gateway (Stripe, mock) das portas de plans
+│   └── health/           # Liveness e readiness (pacote unico, sem camadas)
+└── test/integration/     # Testes ponta a ponta com PostgreSQL + Redis (testcontainers)
 ```
+
+### Dentro de um modulo
+
+```
+modules/<m>/
+├── <m>contract/               # API publica do modulo para os outros (interfaces + DTOs)
+├── <m>domain/                 # Agregados com comportamento, erros, portas
+│   ├── <m>repo/               #   interfaces de repositorio
+│   └── <m>provider/           #   portas para servicos externos
+├── application/<m>usecases/   # Casos de uso: orquestram dominio e portas
+├── infra/
+│   ├── <m>http/               # Controllers, DTOs de request/response, rotas
+│   ├── <m>persistence/        # Modelos GORM, mappers, repositorios
+│   └── <m>providers/          # Adaptadores das portas (JWT, bcrypt, ...)
+└── module.go                  # Wiring fx do modulo
+```
+
+### Regras de dependencia
+
+| Camada | Pode importar |
+|---|---|
+| `<m>domain` | stdlib, `shared/domain` e o proprio dominio |
+| `application` | dominio, portas, contratos de outros modulos. Nunca `infra`, `config`, GORM, Fiber, OTel |
+| `infra` | tudo acima + frameworks |
+| Entre modulos | somente `<outro>contract` |
+
+Grafo de modulos (sem ciclos): `auth → users, security` · `plans → users` · `payments → plans`.
+`payments` e a unica excecao a regra do contrato: ele implementa as portas declaradas em `plans/plansdomain/plansprovider`.
+
+### Padroes usados
+
+- **Agregado encapsulado**: campos privados, construtor que valida, metodos de comportamento, `Snapshot()`/`Restore*()` para o repositorio. Entidade de dominio nao tem tag `gorm` nem `json`.
+- **Repositorio**: `Add`/`Save` + buscas. "Nao achou" e sempre erro `ENOTFOUND`, nunca `(nil, nil)`.
+- **Use case**: implementa `usecase.UseCase[In, Out]` com um tipo de entrada proprio. Span, registro de erro e log vem do decorator (`observability.Instrument`), aplicado em `module.go` por `wiring.UseCase(...)`.
+- **Transacao**: `TxManager.WithinTx(ctx, fn)` no use case; os repositorios pegam a transacao do `context`. Chamadas a sistemas externos (gateway, SMTP) ficam fora da transacao.
+- **Autenticacao HTTP**: os modulos dependem de `httpauth.Authenticator` e leem `httpauth.PrincipalFrom(c)`; quem implementa e o modulo `auth`.
 
 ### Fluxo de uma requisicao
 
 ```
 HTTP Request
   └── Fiber (CORS → OTel Span → HTTP Metrics → Request ID)
-        └── Auth Middleware (JWT header OU cookie → valida → Redis blacklist check)
-              └── Controller      (valida input, chama use case)
-                    └── UseCase   (regras de negocio, abre span filho)
-                          └── Repository  (GORM + span de DB via gorm-otel)
+        └── httpauth.Authenticator   (token → use case Authenticate → Principal)
+              └── Controller         (DTO de request → input do use case)
+                    └── [decorator]  (span + log do use case)
+                          └── UseCase      (regras de aplicacao, transacao)
+                                └── Dominio / Repository / Portas
 ```
 
 ---
@@ -102,7 +142,7 @@ HTTP Request
 
 ## Database Schema
 
-6 migrations Flyway:
+9 migrations Flyway:
 
 | Migration | Tabela | Descricao |
 |---|---|---|
@@ -112,6 +152,9 @@ HTTP Request
 | V4 | `email_verification_tokens` | Tokens de confirmacao de email |
 | V5 | `password_reset_tokens` | Tokens de recuperacao de senha |
 | V6 | `plans`, `subscriptions`, `payment_events` | Planos, assinaturas e eventos de pagamento |
+| V7 | — | Colunas de data de `security` passam a `TIMESTAMPTZ` |
+| V8 | — | Colunas `stripe_*` renomeadas para `gateway_*` + `gateway_name` |
+| V9 | `billing_customers` | Customer de cada usuario em cada gateway (sai de `users`) |
 
 ---
 
@@ -177,7 +220,7 @@ make run              # Inicia a API
 make build            # Compila para bin/api
 make tidy             # go mod tidy
 
-make test/unit        # Testes unitarios (sem Docker)
+make test/unit        # Testes unitarios + regras de arquitetura (sem Docker)
 make test/integration # Testes de integracao (testcontainers)
 make test             # Ambos
 
