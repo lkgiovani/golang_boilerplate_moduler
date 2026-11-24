@@ -26,10 +26,10 @@ func (s *AccountService) Register(ctx context.Context, in userscontract.Register
 	if in.Name == "" || in.Email == "" || in.Password == "" {
 		return userscontract.Account{}, usersdomain.MissingRegistrationFields()
 	}
-	if len(in.Password) < usersdomain.MinPasswordLength {
-		return userscontract.Account{}, usersdomain.PasswordTooShort()
+	if err := usersdomain.ValidatePassword(in.Password); err != nil {
+		return userscontract.Account{}, err
 	}
-	if err := s.ensureEmailAvailable(ctx, in.Email); err != nil {
+	if err := ensureEmailAvailable(ctx, s.users, in.Email); err != nil {
 		return userscontract.Account{}, err
 	}
 
@@ -37,14 +37,12 @@ func (s *AccountService) Register(ctx context.Context, in userscontract.Register
 	if err != nil {
 		return userscontract.Account{}, usersdomain.FailedToHashPassword(err)
 	}
+	user, err := usersdomain.NewLocalUser(in.Name, in.Email, hash)
+	if err != nil {
+		return userscontract.Account{}, err
+	}
 
-	created, err := s.users.Add(ctx, &usersdomain.User{
-		Name:     in.Name,
-		Email:    in.Email,
-		Password: &hash,
-		Active:   true,
-		Source:   "LOCAL",
-	})
+	created, err := s.users.Add(ctx, user)
 	if err != nil {
 		return userscontract.Account{}, err
 	}
@@ -59,10 +57,11 @@ func (s *AccountService) Authenticate(ctx context.Context, email, password strin
 	if err != nil {
 		return userscontract.Account{}, err
 	}
-	if !user.Active {
-		return userscontract.Account{}, usersdomain.AccountDisabled()
+	if err := user.EnsureCanSignIn(); err != nil {
+		return userscontract.Account{}, err
 	}
-	if user.Password == nil || !s.hasher.Matches(*user.Password, password) {
+	hash, hasPassword := user.PasswordHash()
+	if !hasPassword || !s.hasher.Matches(hash, password) {
 		return userscontract.Account{}, usersdomain.InvalidCredentials()
 	}
 	return toAccount(user), nil
@@ -70,9 +69,6 @@ func (s *AccountService) Authenticate(ctx context.Context, email, password strin
 
 func (s *AccountService) Get(ctx context.Context, id int64) (userscontract.Account, error) {
 	user, err := s.users.GetByID(ctx, id)
-	if errs.IsNotFound(err) {
-		return userscontract.Account{}, usersdomain.UserNotFound()
-	}
 	if err != nil {
 		return userscontract.Account{}, err
 	}
@@ -88,53 +84,70 @@ func (s *AccountService) GetByEmail(ctx context.Context, email string) (userscon
 }
 
 func (s *AccountService) ConfirmEmail(ctx context.Context, id int64) error {
-	_, err := s.users.UpdateByID(ctx, id, map[string]any{"email_verified": true})
-	return err
+	return s.change(ctx, id, func(user *usersdomain.User) error {
+		user.VerifyEmail()
+		return nil
+	})
 }
 
 func (s *AccountService) ChangePassword(ctx context.Context, id int64, current, next string) error {
 	if len(next) < usersdomain.MinPasswordLength {
 		return usersdomain.NewPasswordTooShort()
 	}
-	user, err := s.users.GetByID(ctx, id)
-	if errs.IsNotFound(err) {
-		return usersdomain.UserNotFound()
-	}
-	if err != nil {
-		return err
-	}
-	if user.Password == nil {
-		return usersdomain.NoLocalPassword()
-	}
-	if !s.hasher.Matches(*user.Password, current) {
-		return usersdomain.CurrentPasswordIncorrect()
-	}
-	return s.setPassword(ctx, id, next)
+	return s.change(ctx, id, func(user *usersdomain.User) error {
+		hash, hasPassword := user.PasswordHash()
+		if !hasPassword {
+			return usersdomain.NoLocalPassword()
+		}
+		if !s.hasher.Matches(hash, current) {
+			return usersdomain.CurrentPasswordIncorrect()
+		}
+		return s.setPassword(user, next)
+	})
 }
 
 func (s *AccountService) ResetPassword(ctx context.Context, id int64, next string) error {
-	if len(next) < usersdomain.MinPasswordLength {
-		return usersdomain.PasswordTooShort()
+	if err := usersdomain.ValidatePassword(next); err != nil {
+		return err
 	}
-	return s.setPassword(ctx, id, next)
+	return s.change(ctx, id, func(user *usersdomain.User) error {
+		return s.setPassword(user, next)
+	})
 }
 
 func (s *AccountService) RecordAccess(ctx context.Context, id int64, at time.Time) error {
-	_, err := s.users.UpdateByID(ctx, id, map[string]any{"last_access": at})
+	return s.change(ctx, id, func(user *usersdomain.User) error {
+		user.RecordAccess(at)
+		return nil
+	})
+}
+
+// change loads a user, applies a behavior and saves the result.
+func (s *AccountService) change(ctx context.Context, id int64, apply func(*usersdomain.User) error) error {
+	user, err := s.users.GetByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := apply(user); err != nil {
+		return err
+	}
+	_, err = s.users.Save(ctx, user)
 	return err
 }
 
-func (s *AccountService) setPassword(ctx context.Context, id int64, plain string) error {
+func (s *AccountService) setPassword(user *usersdomain.User, plain string) error {
 	hash, err := s.hasher.Hash(plain)
 	if err != nil {
 		return usersdomain.FailedToHashPassword(err)
 	}
-	_, err = s.users.UpdateByID(ctx, id, map[string]any{"password": hash})
-	return err
+	user.SetPasswordHash(hash)
+	return nil
 }
 
-func (s *AccountService) ensureEmailAvailable(ctx context.Context, email string) error {
-	_, err := s.users.GetByEmail(ctx, email)
+// ensureEmailAvailable is the single place that enforces "one account per
+// email" before insertion (the unique index is the last line of defense).
+func ensureEmailAvailable(ctx context.Context, users usersrepo.UserRepository, email string) error {
+	_, err := users.GetByEmail(ctx, email)
 	if err == nil {
 		return usersdomain.EmailTaken(email)
 	}
@@ -145,22 +158,10 @@ func (s *AccountService) ensureEmailAvailable(ctx context.Context, email string)
 }
 
 func toAccount(u *usersdomain.User) userscontract.Account {
-	account := userscontract.Account{
-		ID:            u.ID,
-		Name:          u.Name,
-		Email:         u.Email,
-		ImgURL:        u.ImgURL,
-		Admin:         u.Admin,
-		Active:        u.Active,
-		EmailVerified: u.EmailVerified,
-		Source:        u.Source,
-		Metadata:      u.Metadata,
-		LastAccess:    u.LastAccess,
-		CreatedAt:     u.CreatedAt,
+	s := u.Snapshot()
+	return userscontract.Account{
+		ID: s.ID, Name: s.Name, Email: s.Email, ImgURL: s.ImgURL, Admin: s.Admin, Active: s.Active,
+		EmailVerified: s.EmailVerified, Source: s.Source, Metadata: s.Metadata, LastAccess: s.LastAccess,
+		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt,
 	}
-	if u.UpdatedAt.Valid {
-		updated := u.UpdatedAt.Time
-		account.UpdatedAt = &updated
-	}
-	return account
 }

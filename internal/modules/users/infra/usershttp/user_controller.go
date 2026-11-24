@@ -1,156 +1,135 @@
 package usershttp
 
 import (
+	"encoding/json"
 	"strconv"
+	"time"
 
 	"golang_boilerplate_module/internal/modules/users/application/usersusecases"
 	"golang_boilerplate_module/internal/modules/users/usersdomain"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
-	"golang_boilerplate_module/internal/shared/infra/http/middleware"
-	"golang_boilerplate_module/internal/shared/infra/observability"
 
 	"github.com/gofiber/fiber/v2"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 )
 
-var tracer = otel.Tracer("users.http")
-
-type UserController struct {
-	createUser *usersusecases.CreateUserUseCase
-	getUser    *usersusecases.GetUserUseCase
-	getMe      *usersusecases.GetMeUseCase
-	updateMe   *usersusecases.UpdateMeUseCase
-	logger     providers.LoggerProvider
+type createUserRequest struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
 }
 
-func NewUserController(
-	createUser *usersusecases.CreateUserUseCase,
-	getUser *usersusecases.GetUserUseCase,
-	getMe *usersusecases.GetMeUseCase,
-	updateMe *usersusecases.UpdateMeUseCase,
-	logger providers.LoggerProvider,
-) *UserController {
-	return &UserController{
-		createUser: createUser,
-		getUser:    getUser,
-		getMe:      getMe,
-		updateMe:   updateMe,
-		logger:     logger,
-	}
-}
-
-// updateMeRequest is the body for PUT /api/users/me.
 type updateMeRequest struct {
 	Name   *string `json:"name,omitempty"`
 	ImgURL *string `json:"img_url,omitempty"`
 }
 
+type userSummaryResponse struct {
+	ID    int64  `json:"id"`
+	Name  string `json:"name"`
+	Email string `json:"email"`
+}
+
+type profileResponse struct {
+	ID            int64           `json:"id"`
+	Name          string          `json:"name"`
+	Email         string          `json:"email"`
+	ImgURL        *string         `json:"img_url"`
+	Admin         bool            `json:"admin"`
+	Active        bool            `json:"active"`
+	EmailVerified bool            `json:"email_verified"`
+	Source        string          `json:"source"`
+	Metadata      json.RawMessage `json:"metadata,omitempty"`
+	LastAccess    *time.Time      `json:"last_access,omitempty"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     *time.Time      `json:"updated_at,omitempty"`
+}
+
+func toSummaryResponse(u usersusecases.UserOutput) userSummaryResponse {
+	return userSummaryResponse{ID: u.ID, Name: u.Name, Email: u.Email}
+}
+
+func toProfileResponse(p usersusecases.ProfileOutput) profileResponse {
+	return profileResponse{
+		ID: p.ID, Name: p.Name, Email: p.Email, ImgURL: p.ImgURL, Admin: p.Admin, Active: p.Active,
+		EmailVerified: p.EmailVerified, Source: p.Source, Metadata: p.Metadata, LastAccess: p.LastAccess,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+}
+
+// UserController translates HTTP requests into users use case calls.
+type UserController struct {
+	createUser usecase.UseCase[usersusecases.CreateUserInput, usersusecases.UserOutput]
+	getUser    usecase.UseCase[usersusecases.GetUserInput, usersusecases.UserOutput]
+	getMe      usecase.UseCase[usersusecases.GetMeInput, usersusecases.ProfileOutput]
+	updateMe   usecase.UseCase[usersusecases.UpdateMeInput, usersusecases.ProfileOutput]
+}
+
+func NewUserController(
+	createUser usecase.UseCase[usersusecases.CreateUserInput, usersusecases.UserOutput],
+	getUser usecase.UseCase[usersusecases.GetUserInput, usersusecases.UserOutput],
+	getMe usecase.UseCase[usersusecases.GetMeInput, usersusecases.ProfileOutput],
+	updateMe usecase.UseCase[usersusecases.UpdateMeInput, usersusecases.ProfileOutput],
+) *UserController {
+	return &UserController{createUser: createUser, getUser: getUser, getMe: getMe, updateMe: updateMe}
+}
+
 // GetMe handles GET /api/users/me (authenticated).
 func (ctrl *UserController) GetMe(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "UserController.GetMe")
-	defer span.End()
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
-		domainErr := usersdomain.MissingUserIdentity()
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return usersdomain.MissingUserIdentity()
 	}
-	span.SetAttributes(attribute.Int64("user.id", userID))
-
-	user, err := ctrl.getMe.Execute(ctx, userID)
+	profile, err := ctrl.getMe.Execute(c.UserContext(), usersusecases.GetMeInput{UserID: principal.UserID})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-	return c.JSON(user)
+	return c.JSON(toProfileResponse(profile))
 }
 
 // UpdateMe handles PUT /api/users/me (authenticated).
 func (ctrl *UserController) UpdateMe(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "UserController.UpdateMe")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "UserController.UpdateMe")
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
-		domainErr := usersdomain.MissingUserIdentity()
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return usersdomain.MissingUserIdentity()
 	}
-	span.SetAttributes(attribute.Int64("user.id", userID))
-
 	var req updateMeRequest
 	if err := c.BodyParser(&req); err != nil {
-		domainErr := usersdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return usersdomain.InvalidRequestBody()
 	}
 
-	updated, err := ctrl.updateMe.Execute(ctx, usersusecases.UpdateMeInput{
-		UserID: userID,
+	profile, err := ctrl.updateMe.Execute(c.UserContext(), usersusecases.UpdateMeInput{
+		UserID: principal.UserID,
 		Name:   req.Name,
 		ImgURL: req.ImgURL,
 	})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-	return c.JSON(updated)
+	return c.JSON(toProfileResponse(profile))
 }
 
+// Create handles POST /api/users.
 func (ctrl *UserController) Create(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "UserController.Create")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "UserController.Create")
-
-	var input usersusecases.CreateUserInput
-	if err := c.BodyParser(&input); err != nil {
-		domainErr := usersdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+	var req createUserRequest
+	if err := c.BodyParser(&req); err != nil {
+		return usersdomain.InvalidRequestBody()
 	}
-
-	output, err := ctrl.createUser.Execute(ctx, input)
+	user, err := ctrl.createUser.Execute(c.UserContext(), usersusecases.CreateUserInput{Name: req.Name, Email: req.Email})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	span.SetAttributes(attribute.Int64("user.id", output.ID))
-	return c.Status(fiber.StatusCreated).JSON(output)
+	return c.Status(fiber.StatusCreated).JSON(toSummaryResponse(user))
 }
 
+// GetByID handles GET /api/users/:id.
 func (ctrl *UserController) GetByID(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "UserController.GetByID")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "UserController.GetByID")
-
-	idStr := c.Params("id")
-	id, err := strconv.ParseInt(idStr, 10, 64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
-		domainErr := usersdomain.InvalidUserID()
-		log.Warn("invalid user id param", "id", idStr)
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return usersdomain.InvalidUserID()
 	}
-
-	span.SetAttributes(attribute.Int64("user.id", id))
-
-	output, err := ctrl.getUser.Execute(ctx, id)
+	user, err := ctrl.getUser.Execute(c.UserContext(), usersusecases.GetUserInput{ID: id})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.JSON(output)
+	return c.JSON(toSummaryResponse(user))
 }

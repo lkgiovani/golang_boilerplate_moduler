@@ -6,49 +6,65 @@ import (
 
 	"golang_boilerplate_module/internal/modules/users/usersdomain"
 	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
-	"golang_boilerplate_module/internal/shared/domain/errs"
-	sharedrepo "golang_boilerplate_module/internal/shared/infra/persistence/repositories"
+	"golang_boilerplate_module/internal/shared/infra/persistence"
 
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 )
 
-var dbTracer = otel.Tracer("users.persistence")
-
+// GORMUserRepository implements usersrepo.UserRepository using GORM.
 type GORMUserRepository struct {
-	*sharedrepo.GORMGenericRepository[usersdomain.User, int64]
 	db *gorm.DB
 }
 
 func NewGORMUserRepository(db *gorm.DB) usersrepo.UserRepository {
-	return &GORMUserRepository{
-		GORMGenericRepository: sharedrepo.NewGORMGenericRepository[usersdomain.User, int64](db),
-		db:                    db,
+	return &GORMUserRepository{db: db}
+}
+
+func (r *GORMUserRepository) Add(ctx context.Context, user *usersdomain.User) (created *usersdomain.User, err error) {
+	ctx, end := persistence.Trace(ctx, "users.UserRepository.Add")
+	defer end(&err)
+
+	model := toModel(user)
+	if dbErr := persistence.Conn(ctx, r.db).Create(model).Error; dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "User")
 	}
+	return toDomain(model), nil
+}
+
+func (r *GORMUserRepository) Save(ctx context.Context, user *usersdomain.User) (saved *usersdomain.User, err error) {
+	ctx, end := persistence.Trace(ctx, "users.UserRepository.Save")
+	defer end(&err)
+
+	model := toModel(user)
+	result := persistence.Conn(ctx, r.db).Model(model).Select("*").Omit("created_at").Where("id = ?", model.ID).Updates(model)
+	if result.Error != nil {
+		return nil, persistence.FromGORM(result.Error, "User")
+	}
+	if result.RowsAffected == 0 {
+		return nil, usersdomain.UserNotFound()
+	}
+	return toDomain(model), nil
+}
+
+func (r *GORMUserRepository) GetByID(ctx context.Context, id int64) (*usersdomain.User, error) {
+	return r.first(ctx, "users.UserRepository.GetByID", "id = ?", id)
 }
 
 func (r *GORMUserRepository) GetByEmail(ctx context.Context, email string) (*usersdomain.User, error) {
-	ctx, span := dbTracer.Start(ctx, "GORMUserRepository.GetByEmail")
-	defer span.End()
+	return r.first(ctx, "users.UserRepository.GetByEmail", "email = ?", email)
+}
 
-	span.SetAttributes(attribute.String("db.operation", "GetByEmail"))
+func (r *GORMUserRepository) first(ctx context.Context, op, query string, args ...any) (user *usersdomain.User, err error) {
+	ctx, end := persistence.Trace(ctx, op)
+	defer end(&err)
 
-	var user usersdomain.User
-	err := r.db.WithContext(ctx).Where("email = ?", email).First(&user).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
+	var model userModel
+	dbErr := persistence.Conn(ctx, r.db).Where(query, args...).First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, usersdomain.UserNotFound()
 	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		wrapped := errs.Wrap(errs.EINTERNAL, err, "users_repository.GetByEmail failed")
-		wrapped.Reportable = true
-		return nil, wrapped
+	if dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "User")
 	}
-
-	span.SetAttributes(attribute.Int64("user.id", user.ID))
-	return &user, nil
+	return toDomain(&model), nil
 }
