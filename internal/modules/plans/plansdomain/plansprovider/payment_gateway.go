@@ -1,8 +1,12 @@
-package providers
+// Package plansprovider holds the ports through which the plans module
+// talks to a payment gateway. Adapters (see modules/payments) implement them.
+package plansprovider
 
 import (
 	"context"
 	"time"
+
+	"golang_boilerplate_module/internal/modules/plans/plansdomain"
 )
 
 // CreateCustomerInput holds data needed to create a customer in the payment gateway.
@@ -25,7 +29,7 @@ type CheckoutResult struct {
 	SessionURL string
 }
 
-// UpdatePaymentMethodInput replaces the default payment method on a customer or subscription.
+// UpdatePaymentMethodInput replaces the default payment method of a customer.
 type UpdatePaymentMethodInput struct {
 	CustomerID      string
 	PaymentMethodID string
@@ -55,26 +59,35 @@ type PortalResult struct {
 	URL string
 }
 
-// SubscriptionStatusSnapshot is a point-in-time projection of a subscription's state.
+// SubscriptionStatusSnapshot is the state of a subscription as the gateway
+// sees it right now, already translated to the local status vocabulary.
 type SubscriptionStatusSnapshot struct {
-	Status             string
+	Status             plansdomain.SubscriptionStatus
 	CurrentPeriodStart *time.Time
 	CurrentPeriodEnd   *time.Time
 	CancelAtPeriodEnd  bool
 }
 
-// PaymentGateway defines the contract every gateway adapter must satisfy.
-// Exactly one implementation is active at runtime, selected by
-// Config.PaymentGateway.Name at fx bootstrap (see internal/modules/payments/module.go).
+// PaymentGateway is the set of billing operations the use cases need.
 type PaymentGateway interface {
+	// Name identifies the gateway (e.g. "stripe"); it scopes every reference
+	// stored locally.
+	Name() string
 	CreateCustomer(ctx context.Context, input CreateCustomerInput) (string, error)
 	CreateCheckoutSession(ctx context.Context, input CreateCheckoutInput) (*CheckoutResult, error)
 	CancelSubscription(ctx context.Context, subscriptionID string) error
-	VerifyWebhookSignature(payload []byte, signature string) ([]byte, error)
-	ParseEvent(payload []byte, signature string) (*PaymentEvent, error)
 	GetSubscriptionStatus(ctx context.Context, subscriptionID string) (*SubscriptionStatusSnapshot, error)
 	UpdatePaymentMethod(ctx context.Context, input UpdatePaymentMethodInput) error
 	RefundPayment(ctx context.Context, input RefundInput) (*RefundResult, error)
 	CreateBillingPortalSession(ctx context.Context, input CreatePortalInput) (*PortalResult, error)
+}
+
+// WebhookParser authenticates and translates an incoming gateway webhook.
+// It is consumed by the webhook HTTP adapter.
+type WebhookParser interface {
+	Name() string
+	// SignatureHeader is the request header that carries the signature.
 	SignatureHeader() string
+	// ParseEvent verifies the signature and returns the canonical event.
+	ParseEvent(payload []byte, signature string) (*PaymentEvent, error)
 }

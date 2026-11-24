@@ -5,236 +5,157 @@ import (
 	"time"
 
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel/attribute"
 )
 
-// HandleWebhookInput holds the already-parsed canonical event plus the gateway
-// name (used for idempotency lookup scoping).
+// HandleWebhookInput is an already authenticated, canonical gateway event.
 type HandleWebhookInput struct {
 	GatewayName string
-	Event       *providers.PaymentEvent
+	Event       *plansprovider.PaymentEvent
 }
 
-// HandleWebhookUseCase applies the state changes described by a canonical PaymentEvent
-// with idempotency guarantees scoped by (gateway_name, gateway_event_id).
+// HandleWebhookUseCase applies a gateway event to the local subscription.
+//
+// Each event is applied at most once: it is logged first, then the state
+// change and the "processed" mark are committed in one transaction. If the
+// change fails nothing is marked processed, so the gateway retry applies it.
 type HandleWebhookUseCase struct {
-	subRepo   plansrepo.SubscriptionRepository
-	eventRepo plansrepo.PaymentEventRepository
-	logger    providers.LoggerProvider
+	subscriptions plansrepo.SubscriptionRepository
+	events        plansrepo.PaymentEventRepository
+	tx            providers.TxManager
+	logger        providers.LoggerProvider
 }
 
-// NewHandleWebhookUseCase wires dependencies.
 func NewHandleWebhookUseCase(
-	subRepo plansrepo.SubscriptionRepository,
-	eventRepo plansrepo.PaymentEventRepository,
+	subscriptions plansrepo.SubscriptionRepository,
+	events plansrepo.PaymentEventRepository,
+	tx providers.TxManager,
 	logger providers.LoggerProvider,
-) *HandleWebhookUseCase {
-	return &HandleWebhookUseCase{
-		subRepo:   subRepo,
-		eventRepo: eventRepo,
-		logger:    logger,
-	}
+) usecase.UseCase[HandleWebhookInput, usecase.None] {
+	return &HandleWebhookUseCase{subscriptions: subscriptions, events: events, tx: tx, logger: logger}
 }
 
-// Execute runs the idempotent webhook handler.
-func (uc *HandleWebhookUseCase) Execute(ctx context.Context, input HandleWebhookInput) error {
-	ctx, span := subscriptionTracer.Start(ctx, "HandleWebhookUseCase.Execute")
-	defer span.End()
-
+func (uc *HandleWebhookUseCase) Execute(ctx context.Context, input HandleWebhookInput) (usecase.None, error) {
 	evt := input.Event
-	log := observability.LoggerWithTrace(ctx, uc.logger).With(
-		"usecase", "HandleWebhook",
-		"gateway", input.GatewayName,
-		"eventType", string(evt.Type),
-		"eventId", evt.GatewayEventID,
-	)
-	span.SetAttributes(
-		attribute.String("gateway.name", input.GatewayName),
-		attribute.String("gateway.event_id", evt.GatewayEventID),
-		attribute.String("gateway.event_type", string(evt.Type)),
-	)
-
-	// 1. Idempotency: scoped by (gateway_name, gateway_event_id)
-	existing, _ := uc.eventRepo.GetByGatewayEventID(ctx, input.GatewayName, evt.GatewayEventID)
-	if existing != nil && existing.Processed {
-		log.Info("event already processed, skipping")
-		return nil
+	if evt == nil {
+		return usecase.None{}, plansdomain.InvalidGatewayEvent()
 	}
 
-	// 2. Persist record if new
-	var pe *plansdomain.PaymentEvent
-	if existing != nil {
-		pe = existing
-	} else {
-		pe = &plansdomain.PaymentEvent{
-			GatewayName:    input.GatewayName,
-			GatewayEventID: evt.GatewayEventID,
-			EventType:      string(evt.Type),
-			Payload:        evt.RawPayload,
-		}
-		if _, err := uc.eventRepo.Add(ctx, pe); err != nil {
-			log.Error("failed to store payment event", "error", err.Error())
-			observability.RecordError(span, err)
+	record := plansdomain.NewPaymentEvent(input.GatewayName, evt.GatewayEventID, string(evt.Type), evt.RawPayload)
+	if err := uc.events.AddIfAbsent(ctx, record); err != nil {
+		return usecase.None{}, err
+	}
+
+	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		logged, err := uc.events.LockByGatewayEventID(ctx, input.GatewayName, evt.GatewayEventID)
+		if err != nil {
 			return err
 		}
+		if logged.Processed {
+			return nil // duplicate delivery
+		}
+		if err := uc.apply(ctx, input.GatewayName, evt); err != nil {
+			return err
+		}
+		logged.MarkProcessed(time.Now())
+		return uc.events.Save(ctx, logged)
+	})
+	if err != nil {
+		uc.recordFailure(ctx, input.GatewayName, evt.GatewayEventID, err)
+		return usecase.None{}, err
 	}
+	return usecase.None{}, nil
+}
 
-	// 3. Route by canonical enum
-	var handlerErr error
+// apply routes the canonical event to the subscription behavior it describes.
+func (uc *HandleWebhookUseCase) apply(ctx context.Context, gatewayName string, evt *plansprovider.PaymentEvent) error {
 	switch evt.Type {
-	case providers.PaymentEventCheckoutCompleted:
-		handlerErr = uc.handleCheckoutCompleted(ctx, input.GatewayName, evt, log)
-	case providers.PaymentEventPaymentSucceeded:
-		handlerErr = uc.handlePaymentSucceeded(ctx, input.GatewayName, evt, log)
-	case providers.PaymentEventPaymentFailed:
-		handlerErr = uc.handlePaymentFailed(ctx, input.GatewayName, evt, log)
-	case providers.PaymentEventSubscriptionUpdated:
-		handlerErr = uc.handleSubscriptionUpdated(ctx, input.GatewayName, evt, log)
-	case providers.PaymentEventSubscriptionCanceled:
-		handlerErr = uc.handleSubscriptionCanceled(ctx, input.GatewayName, evt, log)
-	case providers.PaymentEventUnknown:
-		// D-06: Unknown events logged + marked processed (skip silently)
-		log.Info("unknown gateway event type, marking processed")
+	case plansprovider.PaymentEventCheckoutCompleted:
+		return uc.onSubscription(ctx, uc.byCustomer(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+			sub.Activate(evt.GatewaySubscriptionRef)
+			return nil
+		})
+	case plansprovider.PaymentEventPaymentSucceeded:
+		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+			sub.ConfirmPayment(evt.CurrentPeriodStart, evt.CurrentPeriodEnd)
+			return nil
+		})
+	case plansprovider.PaymentEventPaymentFailed:
+		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+			sub.MarkPastDue()
+			return nil
+		})
+	case plansprovider.PaymentEventSubscriptionUpdated:
+		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+			return sub.SyncFromGateway(evt.Status, evt.CancelAtPeriodEnd)
+		})
+	case plansprovider.PaymentEventSubscriptionCanceled:
+		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+			sub.Cancel(time.Now())
+			return nil
+		})
+	default:
+		// Events with no local meaning are acknowledged so the gateway stops retrying.
+		uc.logger.WithContext(ctx).Info("gateway event with no local effect", "eventType", string(evt.Type), "eventId", evt.GatewayEventID)
+		return nil
 	}
-
-	// 4. Mark processed / failed
-	if handlerErr != nil {
-		log.Error("webhook handler failed", "error", handlerErr.Error())
-		observability.RecordError(span, handlerErr)
-		_ = uc.eventRepo.MarkFailed(ctx, pe.ID, handlerErr.Error())
-		return handlerErr
-	}
-	if err := uc.eventRepo.MarkProcessed(ctx, pe.ID); err != nil {
-		log.Error("failed to mark event as processed", "error", err.Error())
-		observability.RecordError(span, err)
-		return err
-	}
-
-	log.Info("webhook event processed successfully")
-	return nil
 }
 
-func (uc *HandleWebhookUseCase) handleCheckoutCompleted(ctx context.Context, gatewayName string, evt *providers.PaymentEvent, log providers.LoggerProvider) error {
+type subscriptionLookup func(ctx context.Context) (*plansdomain.Subscription, error)
+
+func (uc *HandleWebhookUseCase) byCustomer(gatewayName string, evt *plansprovider.PaymentEvent) subscriptionLookup {
 	if evt.GatewayCustomerRef == "" {
-		log.Warn("checkout completed without customer ref")
 		return nil
 	}
-	sub, err := uc.subRepo.GetByGatewayCustomerID(ctx, gatewayName, evt.GatewayCustomerRef)
-	if err != nil {
-		// NOTE: repo returns SubscriptionNotFound (errs.ENOTFOUND) when absent. Downgrade to warn + nil.
-		if errs.ErrorCode(err) == errs.ENOTFOUND {
-			log.Warn("no local subscription for gateway customer", "customerRef", evt.GatewayCustomerRef)
-			return nil
-		}
-		return err
+	return func(ctx context.Context) (*plansdomain.Subscription, error) {
+		return uc.subscriptions.GetOpenByGatewayCustomerID(ctx, gatewayName, evt.GatewayCustomerRef)
 	}
-	if sub == nil {
-		log.Warn("no local subscription for gateway customer", "customerRef", evt.GatewayCustomerRef)
-		return nil
-	}
-	updates := map[string]any{"status": string(plansdomain.StatusActive)}
-	if evt.GatewaySubscriptionRef != "" {
-		updates["gateway_subscription_id"] = evt.GatewaySubscriptionRef
-	}
-	_, err = uc.subRepo.UpdateByID(ctx, sub.ID, updates)
-	return err
 }
 
-func (uc *HandleWebhookUseCase) handlePaymentSucceeded(ctx context.Context, gatewayName string, evt *providers.PaymentEvent, log providers.LoggerProvider) error {
+func (uc *HandleWebhookUseCase) byGatewaySubscription(gatewayName string, evt *plansprovider.PaymentEvent) subscriptionLookup {
 	if evt.GatewaySubscriptionRef == "" {
 		return nil
 	}
-	sub, err := uc.subRepo.GetByGatewaySubscriptionID(ctx, gatewayName, evt.GatewaySubscriptionRef)
-	if err != nil {
-		if errs.ErrorCode(err) == errs.ENOTFOUND {
-			log.Warn("no local subscription", "gatewaySubRef", evt.GatewaySubscriptionRef)
-			return nil
-		}
-		return err
+	return func(ctx context.Context) (*plansdomain.Subscription, error) {
+		return uc.subscriptions.GetByGatewaySubscriptionID(ctx, gatewayName, evt.GatewaySubscriptionRef)
 	}
-	if sub == nil {
+}
+
+// onSubscription loads the subscription an event refers to, applies the
+// change and saves it. Events about subscriptions this system does not know
+// are acknowledged: retrying would never make them appear.
+func (uc *HandleWebhookUseCase) onSubscription(ctx context.Context, find subscriptionLookup, change func(*plansdomain.Subscription) error) error {
+	if find == nil {
 		return nil
 	}
-	updates := map[string]any{"status": string(plansdomain.StatusActive)}
-	if evt.CurrentPeriodStart != nil {
-		updates["current_period_start"] = *evt.CurrentPeriodStart
+	sub, err := find(ctx)
+	if errs.IsNotFound(err) {
+		uc.logger.WithContext(ctx).Warn("gateway event for a subscription unknown locally")
+		return nil
 	}
-	if evt.CurrentPeriodEnd != nil {
-		updates["current_period_end"] = *evt.CurrentPeriodEnd
+	if err != nil {
+		return err
 	}
-	_, err = uc.subRepo.UpdateByID(ctx, sub.ID, updates)
+	if err := change(sub); err != nil {
+		return err
+	}
+	_, err = uc.subscriptions.Save(ctx, sub)
 	return err
 }
 
-func (uc *HandleWebhookUseCase) handlePaymentFailed(ctx context.Context, gatewayName string, evt *providers.PaymentEvent, log providers.LoggerProvider) error {
-	if evt.GatewaySubscriptionRef == "" {
-		return nil
+// recordFailure keeps the reason of a failed event for auditing. Best effort:
+// the original error is what the caller gets.
+func (uc *HandleWebhookUseCase) recordFailure(ctx context.Context, gatewayName, gatewayEventID string, cause error) {
+	logged, err := uc.events.GetByGatewayEventID(ctx, gatewayName, gatewayEventID)
+	if err == nil {
+		logged.MarkFailed(cause.Error())
+		err = uc.events.Save(ctx, logged)
 	}
-	sub, err := uc.subRepo.GetByGatewaySubscriptionID(ctx, gatewayName, evt.GatewaySubscriptionRef)
 	if err != nil {
-		if errs.ErrorCode(err) == errs.ENOTFOUND {
-			log.Warn("no local subscription", "gatewaySubRef", evt.GatewaySubscriptionRef)
-			return nil
-		}
-		return err
+		uc.logger.WithContext(ctx).Warn("failed to record webhook failure", "eventId", gatewayEventID, "error", err.Error())
 	}
-	if sub == nil {
-		return nil
-	}
-	_, err = uc.subRepo.UpdateByID(ctx, sub.ID, map[string]any{
-		"status": string(plansdomain.StatusPastDue),
-	})
-	return err
-}
-
-func (uc *HandleWebhookUseCase) handleSubscriptionUpdated(ctx context.Context, gatewayName string, evt *providers.PaymentEvent, log providers.LoggerProvider) error {
-	if evt.GatewaySubscriptionRef == "" {
-		return nil
-	}
-	sub, err := uc.subRepo.GetByGatewaySubscriptionID(ctx, gatewayName, evt.GatewaySubscriptionRef)
-	if err != nil {
-		if errs.ErrorCode(err) == errs.ENOTFOUND {
-			log.Warn("no local subscription", "gatewaySubRef", evt.GatewaySubscriptionRef)
-			return nil
-		}
-		return err
-	}
-	if sub == nil {
-		return nil
-	}
-	updates := map[string]any{}
-	if evt.Status != "" {
-		updates["status"] = evt.Status
-	}
-	updates["cancel_at_period_end"] = evt.CancelAtPeriodEnd
-	_, err = uc.subRepo.UpdateByID(ctx, sub.ID, updates)
-	return err
-}
-
-func (uc *HandleWebhookUseCase) handleSubscriptionCanceled(ctx context.Context, gatewayName string, evt *providers.PaymentEvent, log providers.LoggerProvider) error {
-	if evt.GatewaySubscriptionRef == "" {
-		return nil
-	}
-	sub, err := uc.subRepo.GetByGatewaySubscriptionID(ctx, gatewayName, evt.GatewaySubscriptionRef)
-	if err != nil {
-		if errs.ErrorCode(err) == errs.ENOTFOUND {
-			log.Warn("no local subscription", "gatewaySubRef", evt.GatewaySubscriptionRef)
-			return nil
-		}
-		return err
-	}
-	if sub == nil {
-		return nil
-	}
-	now := time.Now()
-	_, err = uc.subRepo.UpdateByID(ctx, sub.ID, map[string]any{
-		"status":      string(plansdomain.StatusCanceled),
-		"canceled_at": now,
-	})
-	return err
 }

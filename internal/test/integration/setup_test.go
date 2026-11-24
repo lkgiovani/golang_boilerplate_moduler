@@ -21,6 +21,7 @@ import (
 
 	"golang_boilerplate_module/internal/bootstrap"
 	paymentmock "golang_boilerplate_module/internal/modules/payments/infra/mock"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 	"golang_boilerplate_module/internal/shared/domain/providers"
 
 	"github.com/gofiber/fiber/v2"
@@ -128,9 +129,10 @@ func TestMain(m *testing.M) {
 	app := fxtest.New(
 		&testing.T{},
 		bootstrap.App,
-		fx.Decorate(func() providers.PaymentGateway {
-			mockGateway = paymentmock.New()
-			return mockGateway
+		// The same mock stands in for both gateway ports, under the configured name.
+		fx.Decorate(func() (plansprovider.PaymentGateway, plansprovider.WebhookParser) {
+			mockGateway = newMockGateway()
+			return mockGateway, mockGateway
 		}),
 		fx.Invoke(func(a *fiber.App, _ providers.LoggerProvider, cp providers.CacheProvider, ep providers.EmailProvider) {
 			fiberApp = a
@@ -237,6 +239,12 @@ func createUserToken(t *testing.T, email string) (string, int64) {
 	return login.TokenPair.AccessToken, reg.User.ID
 }
 
+// newMockGateway builds the gateway mock as the app sees it: named after the
+// configured gateway and signed with its header.
+func newMockGateway() *paymentmock.Gateway {
+	return &paymentmock.Gateway{SignatureHeaderValue: "Stripe-Signature", NameValue: "stripe"}
+}
+
 // resetMockGateway zeroes all Called/LastInput/Return fields on the global mock
 // so each test starts from a clean state. Call from inside a test or t.Cleanup.
 func resetMockGateway(t *testing.T) {
@@ -244,7 +252,7 @@ func resetMockGateway(t *testing.T) {
 	if mockGateway == nil {
 		t.Fatal("mockGateway not initialized — fx wiring missing?")
 	}
-	*mockGateway = paymentmock.Gateway{SignatureHeaderValue: "Stripe-Signature"}
+	*mockGateway = *newMockGateway()
 }
 
 // seedPlan inserts a plan row directly via SQL and returns its ID.

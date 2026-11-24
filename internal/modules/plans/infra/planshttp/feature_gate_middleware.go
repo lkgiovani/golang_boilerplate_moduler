@@ -1,61 +1,40 @@
 package planshttp
 
 import (
+	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 
 	"github.com/gofiber/fiber/v2"
 )
 
-// FeatureGateMiddleware checks whether the authenticated user has an active
-// subscription whose plan includes the required feature.
+// FeatureGateMiddleware blocks requests from users whose plan does not
+// include a feature. The rule itself lives in the CheckFeatureAccess use case.
 type FeatureGateMiddleware struct {
-	subRepo  plansrepo.SubscriptionRepository
-	planRepo plansrepo.PlanRepository
-	logger   providers.LoggerProvider
+	checkAccess usecase.UseCase[plansusecases.CheckFeatureAccessInput, plansusecases.CheckFeatureAccessOutput]
 }
 
-// NewFeatureGateMiddleware creates a new FeatureGateMiddleware with all required dependencies.
-func NewFeatureGateMiddleware(
-	subRepo plansrepo.SubscriptionRepository,
-	planRepo plansrepo.PlanRepository,
-	logger providers.LoggerProvider,
-) *FeatureGateMiddleware {
-	return &FeatureGateMiddleware{
-		subRepo:  subRepo,
-		planRepo: planRepo,
-		logger:   logger,
-	}
+func NewFeatureGateMiddleware(checkAccess usecase.UseCase[plansusecases.CheckFeatureAccessInput, plansusecases.CheckFeatureAccessOutput]) *FeatureGateMiddleware {
+	return &FeatureGateMiddleware{checkAccess: checkAccess}
 }
 
-// RequireFeature returns a Fiber handler that blocks requests from users
-// whose subscription plan does not include the specified feature key.
+// RequireFeature returns a handler that lets through only users whose active
+// subscription grants the feature. It must run after Authenticator.Required.
 func (m *FeatureGateMiddleware) RequireFeature(feature string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		principal, ok := httpauth.PrincipalFrom(c)
-		userID := principal.UserID
 		if !ok {
 			return plansdomain.AuthRequired()
 		}
 
-		sub, err := m.subRepo.GetActiveByUserID(c.UserContext(), userID)
-		if err != nil || sub == nil {
-			return plansdomain.ActiveSubscriptionRequired()
-		}
-
-		plan, err := m.planRepo.GetByID(c.UserContext(), sub.PlanID)
+		access, err := m.checkAccess.Execute(c.UserContext(), plansusecases.CheckFeatureAccessInput{UserID: principal.UserID, Feature: feature})
 		if err != nil {
-			return plansdomain.FailedToLoadPlan()
+			return err
 		}
 
-		if !plan.HasFeature(feature) {
-			return plansdomain.FeatureNotInPlan(feature)
-		}
-
-		c.Locals("subscriptionID", sub.ID)
-		c.Locals("planSlug", plan.Slug)
+		c.Locals("subscriptionID", access.SubscriptionID)
+		c.Locals("planSlug", access.PlanSlug)
 		return c.Next()
 	}
 }

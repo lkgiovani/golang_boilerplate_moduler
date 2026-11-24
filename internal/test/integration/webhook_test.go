@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 )
 
 func TestWebhook_MissingSignature(t *testing.T) {
@@ -89,8 +89,8 @@ func TestWebhook_ValidCheckoutCompleted(t *testing.T) {
 		t.Fatalf("create subscription: %v", err)
 	}
 
-	mockGateway.ParseEventReturn = &providers.PaymentEvent{
-		Type:                   providers.PaymentEventCheckoutCompleted,
+	mockGateway.ParseEventReturn = &plansprovider.PaymentEvent{
+		Type:                   plansprovider.PaymentEventCheckoutCompleted,
 		GatewayEventID:         "evt_test_checkout_1",
 		GatewayCustomerRef:     "cus_mock_webhook@test.com",
 		GatewaySubscriptionRef: "sub_mock_123",
@@ -150,8 +150,8 @@ func TestWebhook_PaymentEventIdempotency(t *testing.T) {
 		t.Fatalf("create subscription: %v", err)
 	}
 
-	mockGateway.ParseEventReturn = &providers.PaymentEvent{
-		Type:                   providers.PaymentEventCheckoutCompleted,
+	mockGateway.ParseEventReturn = &plansprovider.PaymentEvent{
+		Type:                   plansprovider.PaymentEventCheckoutCompleted,
 		GatewayEventID:         "evt_test_idempotent",
 		GatewayCustomerRef:     "cus_mock_idempotent@test.com",
 		GatewaySubscriptionRef: "sub_mock_idempotent",
@@ -219,8 +219,8 @@ func TestWebhook_SubscriptionDeleted(t *testing.T) {
 		t.Fatalf("create subscription: %v", err)
 	}
 
-	mockGateway.ParseEventReturn = &providers.PaymentEvent{
-		Type:                   providers.PaymentEventSubscriptionCanceled,
+	mockGateway.ParseEventReturn = &plansprovider.PaymentEvent{
+		Type:                   plansprovider.PaymentEventSubscriptionCanceled,
 		GatewayEventID:         "evt_test_sub_deleted",
 		GatewaySubscriptionRef: "sub_mock_del_123",
 	}
@@ -255,8 +255,8 @@ func TestWebhook_UnknownEventTypeProcessed(t *testing.T) {
 	t.Cleanup(func() { truncatePlans(t); truncateUsers(t) })
 	resetMockGateway(t)
 
-	mockGateway.ParseEventReturn = &providers.PaymentEvent{
-		Type:           providers.PaymentEventUnknown,
+	mockGateway.ParseEventReturn = &plansprovider.PaymentEvent{
+		Type:           plansprovider.PaymentEventUnknown,
 		GatewayEventID: "evt_test_unknown_42",
 	}
 

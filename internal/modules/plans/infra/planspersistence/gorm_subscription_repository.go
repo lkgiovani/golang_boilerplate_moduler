@@ -7,116 +7,76 @@ import (
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
 	"golang_boilerplate_module/internal/shared/domain/errs"
-	sharedrepo "golang_boilerplate_module/internal/shared/infra/persistence/repositories"
+	"golang_boilerplate_module/internal/shared/infra/persistence"
 
-	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/codes"
 	"gorm.io/gorm"
 )
 
-// GORMSubscriptionRepository implements SubscriptionRepository using GORM.
+// GORMSubscriptionRepository implements plansrepo.SubscriptionRepository using GORM.
 type GORMSubscriptionRepository struct {
-	*sharedrepo.GORMGenericRepository[plansdomain.Subscription, int64]
 	db *gorm.DB
 }
 
-// NewGORMSubscriptionRepository creates a new GORM-based SubscriptionRepository.
 func NewGORMSubscriptionRepository(db *gorm.DB) plansrepo.SubscriptionRepository {
-	return &GORMSubscriptionRepository{
-		GORMGenericRepository: sharedrepo.NewGORMGenericRepository[plansdomain.Subscription, int64](db),
-		db:                    db,
+	return &GORMSubscriptionRepository{db: db}
+}
+
+func (r *GORMSubscriptionRepository) Add(ctx context.Context, sub *plansdomain.Subscription) (created *plansdomain.Subscription, err error) {
+	ctx, end := persistence.Trace(ctx, "plans.SubscriptionRepository.Add")
+	defer end(&err)
+
+	model := subscriptionToModel(sub)
+	if dbErr := persistence.Conn(ctx, r.db).Create(model).Error; dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "Subscription")
 	}
+	return subscriptionToDomain(model), nil
 }
 
-func wrapSubscriptionInternal(err error, op string) *errs.Error {
-	e := errs.Wrap(errs.EINTERNAL, err, "subscription_repository.%s failed", op)
-	e.Reportable = true
-	return e
+func (r *GORMSubscriptionRepository) Save(ctx context.Context, sub *plansdomain.Subscription) (saved *plansdomain.Subscription, err error) {
+	ctx, end := persistence.Trace(ctx, "plans.SubscriptionRepository.Save")
+	defer end(&err)
+
+	model := subscriptionToModel(sub)
+	result := persistence.Conn(ctx, r.db).Model(model).Select("*").Omit("created_at").Where("id = ?", model.ID).Updates(model)
+	if result.Error != nil {
+		return nil, persistence.FromGORM(result.Error, "Subscription")
+	}
+	if result.RowsAffected == 0 {
+		return nil, plansdomain.SubscriptionNotFound()
+	}
+	return subscriptionToDomain(model), nil
 }
 
-// GetActiveByUserID retrieves the active or trialing subscription for a user, preloading the Plan.
+func (r *GORMSubscriptionRepository) GetByID(ctx context.Context, id int64) (*plansdomain.Subscription, error) {
+	return r.first(ctx, "plans.SubscriptionRepository.GetByID", plansdomain.SubscriptionNotFound(), "id = ?", id)
+}
+
 func (r *GORMSubscriptionRepository) GetActiveByUserID(ctx context.Context, userID int64) (*plansdomain.Subscription, error) {
-	ctx, span := dbTracer.Start(ctx, "GORMSubscriptionRepository.GetActiveByUserID")
-	defer span.End()
-
-	span.SetAttributes(attribute.String("db.operation", "GetActiveByUserID"))
-
-	var sub plansdomain.Subscription
-	err := r.db.WithContext(ctx).
-		Preload("Plan").
-		Where("user_id = ? AND status IN ?", userID, []string{string(plansdomain.StatusActive), string(plansdomain.StatusTrialing)}).
-		First(&sub).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
-		return nil, plansdomain.ActiveSubscriptionNotFound()
-	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapSubscriptionInternal(err, "GetActiveByUserID")
-	}
-
-	span.SetAttributes(attribute.Int64("subscription.id", sub.ID))
-	return &sub, nil
+	return r.first(ctx, "plans.SubscriptionRepository.GetActiveByUserID", plansdomain.ActiveSubscriptionNotFound(),
+		"user_id = ? AND status IN ?", userID, statusStrings(plansdomain.EntitledStatuses()))
 }
 
-// GetByGatewaySubscriptionID retrieves a subscription by its gateway subscription ID.
-func (r *GORMSubscriptionRepository) GetByGatewaySubscriptionID(ctx context.Context, gatewayName, gatewaySubID string) (*plansdomain.Subscription, error) {
-	ctx, span := dbTracer.Start(ctx, "GORMSubscriptionRepository.GetByGatewaySubscriptionID")
-	defer span.End()
-
-	span.SetAttributes(
-		attribute.String("db.operation", "GetByGatewaySubscriptionID"),
-		attribute.String("gateway.name", gatewayName),
-	)
-
-	var sub plansdomain.Subscription
-	err := r.db.WithContext(ctx).
-		Where("gateway_name = ? AND gateway_subscription_id = ?", gatewayName, gatewaySubID).
-		First(&sub).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
-		return nil, plansdomain.SubscriptionNotFound()
-	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapSubscriptionInternal(err, "GetByGatewaySubscriptionID")
-	}
-
-	span.SetAttributes(attribute.Int64("subscription.id", sub.ID))
-	return &sub, nil
+func (r *GORMSubscriptionRepository) GetByGatewaySubscriptionID(ctx context.Context, gatewayName, gatewaySubscriptionID string) (*plansdomain.Subscription, error) {
+	return r.first(ctx, "plans.SubscriptionRepository.GetByGatewaySubscriptionID", plansdomain.SubscriptionNotFound(),
+		"gateway_name = ? AND gateway_subscription_id = ?", gatewayName, gatewaySubscriptionID)
 }
 
-// GetByGatewayCustomerID retrieves a subscription by gateway customer ID (scoped by gateway).
-func (r *GORMSubscriptionRepository) GetByGatewayCustomerID(ctx context.Context, gatewayName, gatewayCustID string) (*plansdomain.Subscription, error) {
-	ctx, span := dbTracer.Start(ctx, "GORMSubscriptionRepository.GetByGatewayCustomerID")
-	defer span.End()
+func (r *GORMSubscriptionRepository) GetOpenByGatewayCustomerID(ctx context.Context, gatewayName, gatewayCustomerID string) (*plansdomain.Subscription, error) {
+	return r.first(ctx, "plans.SubscriptionRepository.GetOpenByGatewayCustomerID", plansdomain.SubscriptionNotFound(),
+		"gateway_name = ? AND gateway_customer_id = ? AND status IN ?", gatewayName, gatewayCustomerID, statusStrings(plansdomain.OpenStatuses()))
+}
 
-	span.SetAttributes(
-		attribute.String("db.operation", "GetByGatewayCustomerID"),
-		attribute.String("gateway.name", gatewayName),
-	)
+func (r *GORMSubscriptionRepository) first(ctx context.Context, op string, notFound *errs.Error, query string, args ...any) (sub *plansdomain.Subscription, err error) {
+	ctx, end := persistence.Trace(ctx, op)
+	defer end(&err)
 
-	var sub plansdomain.Subscription
-	err := r.db.WithContext(ctx).
-		Where("gateway_name = ? AND gateway_customer_id = ? AND status IN ?", gatewayName, gatewayCustID, []string{
-			string(plansdomain.StatusActive),
-			string(plansdomain.StatusTrialing),
-			string(plansdomain.StatusPastDue),
-			string(plansdomain.StatusIncomplete),
-		}).
-		First(&sub).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		span.SetStatus(codes.Error, "not found")
-		return nil, plansdomain.SubscriptionNotFound()
+	var model subscriptionModel
+	dbErr := persistence.Conn(ctx, r.db).Where(query, args...).First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+		return nil, notFound
 	}
-	if err != nil {
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
-		return nil, wrapSubscriptionInternal(err, "GetByGatewayCustomerID")
+	if dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "Subscription")
 	}
-
-	span.SetAttributes(attribute.Int64("subscription.id", sub.ID))
-	return &sub, nil
+	return subscriptionToDomain(&model), nil
 }

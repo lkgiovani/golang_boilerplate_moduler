@@ -18,7 +18,7 @@ func TestProvidePaymentGateway_StripeOK(t *testing.T) {
 		PaymentGateway: config.PaymentGatewayConfig{Name: "stripe"},
 		Stripe:         config.StripeConfig{SecretKey: "sk_test_x", WebhookSecret: "whsec_x"},
 	}
-	gw, err := providePaymentGateway(cfg)
+	gw, err := provideGateway(cfg)
 	if err != nil {
 		t.Fatalf("expected no error, got %v", err)
 	}
@@ -31,7 +31,7 @@ func TestProvidePaymentGateway_UnknownFails(t *testing.T) {
 	cfg := &config.Config{
 		PaymentGateway: config.PaymentGatewayConfig{Name: "bogus"},
 	}
-	_, err := providePaymentGateway(cfg)
+	_, err := provideGateway(cfg)
 	if err == nil {
 		t.Fatal("expected error for unknown gateway")
 	}

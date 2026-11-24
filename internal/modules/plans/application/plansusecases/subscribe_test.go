@@ -1,220 +1,82 @@
-package plansusecases
+package plansusecases_test
 
 import (
 	"context"
-	"strings"
 	"testing"
 
-	"golang_boilerplate_module/internal/config"
-	paymentmock "golang_boilerplate_module/internal/modules/payments/infra/mock"
+	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	"golang_boilerplate_module/internal/modules/users/usersdomain"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 )
 
-// --- in-memory test doubles -------------------------------------------------
-
-type stubPlanRepo struct {
-	plan *plansdomain.Plan
-}
-
-func (s *stubPlanRepo) GetBySlug(_ context.Context, slug string) (*plansdomain.Plan, error) {
-	if s.plan != nil && s.plan.Slug == slug {
-		return s.plan, nil
-	}
-	return nil, plansdomain.PlanNotFound()
-}
-func (s *stubPlanRepo) ListActive(_ context.Context) ([]plansdomain.Plan, error) { return nil, nil }
-func (s *stubPlanRepo) Add(_ context.Context, p *plansdomain.Plan) (*plansdomain.Plan, error) {
-	s.plan = p
-	return p, nil
-}
-func (s *stubPlanRepo) GetByID(_ context.Context, _ int64) (*plansdomain.Plan, error) {
-	if s.plan != nil {
-		return s.plan, nil
-	}
-	return nil, plansdomain.PlanNotFound()
-}
-func (s *stubPlanRepo) UpdateByID(_ context.Context, _ int64, _ map[string]any) (*plansdomain.Plan, error) {
-	return s.plan, nil
-}
-func (s *stubPlanRepo) DeleteByID(_ context.Context, _ int64) error { return nil }
-func (s *stubPlanRepo) DeleteAll(_ context.Context) error           { return nil }
-
-type stubSubRepo struct {
-	activeByUser map[int64]*plansdomain.Subscription
-	added        []*plansdomain.Subscription
-}
-
-func (s *stubSubRepo) GetActiveByUserID(_ context.Context, userID int64) (*plansdomain.Subscription, error) {
-	if sub, ok := s.activeByUser[userID]; ok {
-		return sub, nil
-	}
-	return nil, plansdomain.ActiveSubscriptionNotFound()
-}
-func (s *stubSubRepo) GetByGatewaySubscriptionID(_ context.Context, _, _ string) (*plansdomain.Subscription, error) {
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepo) GetByGatewayCustomerID(_ context.Context, _, _ string) (*plansdomain.Subscription, error) {
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepo) Add(_ context.Context, sub *plansdomain.Subscription) (*plansdomain.Subscription, error) {
-	sub.ID = int64(len(s.added) + 1)
-	s.added = append(s.added, sub)
-	return sub, nil
-}
-func (s *stubSubRepo) GetByID(_ context.Context, id int64) (*plansdomain.Subscription, error) {
-	for _, sub := range s.added {
-		if sub.ID == id {
-			return sub, nil
-		}
-	}
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepo) UpdateByID(_ context.Context, id int64, updates map[string]any) (*plansdomain.Subscription, error) {
-	for _, sub := range s.added {
-		if sub.ID == id {
-			if v, ok := updates["status"].(string); ok {
-				sub.Status = plansdomain.SubscriptionStatus(v)
-			}
-			return sub, nil
-		}
-	}
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepo) DeleteByID(_ context.Context, _ int64) error { return nil }
-func (s *stubSubRepo) DeleteAll(_ context.Context) error           { return nil }
-
-type stubUserRepo struct {
-	user *usersdomain.User
-}
-
-func (s *stubUserRepo) GetByEmail(_ context.Context, _ string) (*usersdomain.User, error) {
-	return s.user, nil
-}
-func (s *stubUserRepo) GetByID(_ context.Context, id int64) (*usersdomain.User, error) {
-	if s.user != nil && s.user.ID == id {
-		return s.user, nil
-	}
-	return nil, usersdomain.UserNotFound()
-}
-func (s *stubUserRepo) Add(_ context.Context, u *usersdomain.User) (*usersdomain.User, error) {
-	u.ID = 1
-	s.user = u
-	return u, nil
-}
-func (s *stubUserRepo) UpdateByID(_ context.Context, _ int64, _ map[string]any) (*usersdomain.User, error) {
-	return s.user, nil
-}
-func (s *stubUserRepo) DeleteByID(_ context.Context, _ int64) error { return nil }
-func (s *stubUserRepo) DeleteAll(_ context.Context) error           { return nil }
-func (s *stubUserRepo) UpdateGatewayCustomer(_ context.Context, _ int64, gatewayName, gatewayCustomerID string) error {
-	s.user.GatewayName = &gatewayName
-	s.user.GatewayCustomerID = &gatewayCustomerID
-	return nil
-}
-
-// logProvider is a no-op providers.LoggerProvider for tests.
-type logProvider struct{}
-
-func (logProvider) Info(string, ...any)                                  {}
-func (logProvider) Warn(string, ...any)                                  {}
-func (logProvider) Error(string, ...any)                                 {}
-func (logProvider) Debug(string, ...any)                                 {}
-func (logProvider) With(...any) providers.LoggerProvider                 { return logProvider{} }
-func (logProvider) WithContext(context.Context) providers.LoggerProvider { return logProvider{} }
-func (logProvider) Sync() error                                          { return nil }
-
-// --- tests ------------------------------------------------------------------
-
-func newSubscribeUC(t *testing.T, user *usersdomain.User, plan *plansdomain.Plan, mock *paymentmock.Gateway) (*SubscribeUseCase, *stubUserRepo, *stubSubRepo) {
+func sellablePlan(t *testing.T) *plansdomain.Plan {
 	t.Helper()
-	cfg := &config.Config{PaymentGateway: config.PaymentGatewayConfig{Name: "stripe"}}
-	planRepo := &stubPlanRepo{plan: plan}
-	subRepo := &stubSubRepo{activeByUser: map[int64]*plansdomain.Subscription{}}
-	userRepo := &stubUserRepo{user: user}
-	uc := NewSubscribeUseCase(cfg, planRepo, subRepo, userRepo, mock, logProvider{})
-	return uc, userRepo, subRepo
+	price := "price_1"
+	plan, err := plansdomain.NewPlan(plansdomain.NewPlanParams{Name: "Pro", Slug: "pro", BillingInterval: "monthly", GatewayPriceID: &price, GatewayName: "stripe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
 }
 
-func priceID(v string) *string { return &v }
-func strPtr(v string) *string  { return &v }
+func TestSubscribe_CreatesCustomerOnceAndReusesIt(t *testing.T) {
+	subs, customers, gateway := &fakeSubscriptions{}, &fakeCustomers{}, newGateway()
+	accounts := fakeAccounts{account: userscontract.Account{ID: 7, Name: "Ana", Email: "ana@example.com"}}
+	uc := plansusecases.NewSubscribeUseCase(&fakePlans{plan: sellablePlan(t)}, subs, customers, accounts, gateway)
+	input := plansusecases.SubscribeInput{UserID: 7, PlanSlug: "pro", SuccessURL: "s", CancelURL: "c"}
 
-func TestSubscribe_CreatesCustomerWhenAbsent(t *testing.T) {
-	mock := paymentmock.New()
-	plan := &plansdomain.Plan{ID: 10, Slug: "basic", GatewayPriceID: priceID("price_123"), GatewayName: "stripe"}
-	user := &usersdomain.User{ID: 42, Email: "new@example.com", Name: "New"}
-
-	uc, userRepo, _ := newSubscribeUC(t, user, plan, mock)
-	_, err := uc.Execute(context.Background(), SubscribeInput{
-		UserID:    42,
-		UserEmail: "new@example.com",
-		UserName:  "New",
-		PlanSlug:  "basic",
-	})
+	out, err := uc.Execute(context.Background(), input)
 	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+		t.Fatalf("first checkout: %v", err)
 	}
-	if !mock.CreateCustomerCalled {
-		t.Error("expected CreateCustomer to be called when user has no GatewayCustomerID")
+	if out.SessionID == "" || !gateway.CreateCustomerCalled {
+		t.Fatal("first checkout must create the gateway customer and a session")
 	}
-	if userRepo.user.GatewayCustomerID == nil || *userRepo.user.GatewayCustomerID == "" {
-		t.Error("expected userRepo.UpdateGatewayCustomer to persist new customer id")
+	if gateway.LastCustomerInput.Email != "ana@example.com" || gateway.LastCustomerInput.Name != "Ana" {
+		t.Fatalf("customer must be created from the account: %+v", gateway.LastCustomerInput)
 	}
-}
-
-func TestSubscribe_ReusesGatewayCustomer(t *testing.T) {
-	mock := paymentmock.New()
-	plan := &plansdomain.Plan{ID: 10, Slug: "basic", GatewayPriceID: priceID("price_123"), GatewayName: "stripe"}
-	existingCustomer := "cus_existing_stripe"
-	user := &usersdomain.User{
-		ID:                42,
-		Email:             "ret@example.com",
-		GatewayCustomerID: strPtr(existingCustomer),
-		GatewayName:       strPtr("stripe"),
+	if len(customers.rows) != 1 || customers.rows[0].GatewayName != "stripe" {
+		t.Fatalf("customer must be stored per gateway: %+v", customers.rows)
+	}
+	if len(subs.rows) != 1 || subs.rows[0].Status() != plansdomain.StatusIncomplete {
+		t.Fatal("a pending subscription must be recorded")
 	}
 
-	uc, _, _ := newSubscribeUC(t, user, plan, mock)
-	_, err := uc.Execute(context.Background(), SubscribeInput{
-		UserID:    42,
-		UserEmail: "ret@example.com",
-		PlanSlug:  "basic",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	gateway.CreateCustomerCalled = false
+	if _, err := uc.Execute(context.Background(), input); err != nil {
+		t.Fatalf("second checkout: %v", err)
 	}
-	if mock.CreateCustomerCalled {
-		t.Error("expected CreateCustomer to be SKIPPED when user already has GatewayCustomerID for the active gateway")
+	if gateway.CreateCustomerCalled {
+		t.Fatal("second checkout must reuse the stored customer")
 	}
-	if mock.LastCheckoutInput == nil || mock.LastCheckoutInput.CustomerID != existingCustomer {
-		t.Errorf("expected checkout to use existing customer %q, got %+v", existingCustomer, mock.LastCheckoutInput)
+	if gateway.LastCheckoutInput.CustomerID != customers.rows[0].GatewayCustomerID {
+		t.Fatal("checkout must use the stored customer")
 	}
 }
 
-func TestSubscribe_IgnoresWrongGatewayReuse(t *testing.T) {
-	mock := paymentmock.New()
-	plan := &plansdomain.Plan{ID: 10, Slug: "basic", GatewayPriceID: priceID("price_123"), GatewayName: "stripe"}
-	// User has a customer id from a DIFFERENT gateway; active is stripe.
-	user := &usersdomain.User{
-		ID:                42,
-		Email:             "cross@example.com",
-		GatewayCustomerID: strPtr("cus_mp_xyz"),
-		GatewayName:       strPtr("mercadopago"),
-	}
+func TestSubscribe_RejectsUserAlreadyEntitled(t *testing.T) {
+	subs := &fakeSubscriptions{}
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active.Activate("sub_1")
+	subs.seed(active)
 
-	uc, _, _ := newSubscribeUC(t, user, plan, mock)
-	_, err := uc.Execute(context.Background(), SubscribeInput{
-		UserID:    42,
-		UserEmail: "cross@example.com",
-		PlanSlug:  "basic",
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	gateway := newGateway()
+	uc := plansusecases.NewSubscribeUseCase(&fakePlans{plan: sellablePlan(t)}, subs, &fakeCustomers{}, fakeAccounts{}, gateway)
+	_, err := uc.Execute(context.Background(), plansusecases.SubscribeInput{UserID: 7, PlanSlug: "pro"})
+
+	if errs.ErrorCode(err) != errs.EBADREQUEST || gateway.CreateCheckoutCalled {
+		t.Fatalf("an entitled user must not start another checkout, got %v", err)
 	}
-	if !mock.CreateCustomerCalled {
-		t.Error("expected CreateCustomer to be called (wrong-gateway customer id must not be reused)")
-	}
-	if mock.LastCheckoutInput == nil || strings.HasPrefix(mock.LastCheckoutInput.CustomerID, "cus_mp_") {
-		t.Errorf("checkout should not use the wrong-gateway customer id; got %+v", mock.LastCheckoutInput)
+}
+
+func TestSubscribe_PlanWithoutGatewayPrice(t *testing.T) {
+	plan, _ := plansdomain.NewPlan(plansdomain.NewPlanParams{Name: "Free", Slug: "free", BillingInterval: "monthly"})
+	gateway := newGateway()
+	uc := plansusecases.NewSubscribeUseCase(&fakePlans{plan: plan}, &fakeSubscriptions{}, &fakeCustomers{}, fakeAccounts{}, gateway)
+
+	_, err := uc.Execute(context.Background(), plansusecases.SubscribeInput{UserID: 7, PlanSlug: "free"})
+	if errs.ErrorCode(err) != errs.EBADREQUEST || gateway.CreateCustomerCalled {
+		t.Fatalf("a plan without price cannot be sold, got %v", err)
 	}
 }

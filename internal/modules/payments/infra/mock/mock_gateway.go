@@ -3,9 +3,8 @@ package mock
 import (
 	"context"
 	"fmt"
-	"strings"
 
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 )
 
 // Gateway is a programmable in-memory PaymentGateway for unit and integration tests.
@@ -16,56 +15,70 @@ type Gateway struct {
 	CreateCustomerCalled     bool
 	CreateCheckoutCalled     bool
 	CancelSubscriptionCalled bool
-	LastCustomerInput        *providers.CreateCustomerInput
-	LastCheckoutInput        *providers.CreateCheckoutInput
+	LastCustomerInput        *plansprovider.CreateCustomerInput
+	LastCheckoutInput        *plansprovider.CreateCheckoutInput
 	LastCancelSubID          string
 
 	// ParseEvent
 	ParseEventCalled bool
-	ParseEventReturn *providers.PaymentEvent
+	ParseEventReturn *plansprovider.PaymentEvent
 	ParseEventErr    error
 
 	// GetSubscriptionStatus
 	GetSubscriptionStatusCalled bool
-	GetSubscriptionStatusReturn *providers.SubscriptionStatusSnapshot
+	GetSubscriptionStatusReturn *plansprovider.SubscriptionStatusSnapshot
 	GetSubscriptionStatusErr    error
 
 	// UpdatePaymentMethod
 	UpdatePaymentMethodCalled    bool
-	UpdatePaymentMethodLastInput *providers.UpdatePaymentMethodInput
+	UpdatePaymentMethodLastInput *plansprovider.UpdatePaymentMethodInput
 	UpdatePaymentMethodErr       error
 
 	// RefundPayment
 	RefundPaymentCalled    bool
-	RefundPaymentLastInput *providers.RefundInput
-	RefundPaymentReturn    *providers.RefundResult
+	RefundPaymentLastInput *plansprovider.RefundInput
+	RefundPaymentReturn    *plansprovider.RefundResult
 	RefundPaymentErr       error
 
 	// CreateBillingPortalSession
 	CreateBillingPortalCalled    bool
-	CreateBillingPortalLastInput *providers.CreatePortalInput
-	CreateBillingPortalReturn    *providers.PortalResult
+	CreateBillingPortalLastInput *plansprovider.CreatePortalInput
+	CreateBillingPortalReturn    *plansprovider.PortalResult
 	CreateBillingPortalErr       error
 
 	// Signature header (overridable)
 	SignatureHeaderValue string
+
+	// NameValue is what Name() reports; tests set it to the configured gateway.
+	NameValue string
 }
 
-// New returns a Gateway satisfying providers.PaymentGateway.
+// DefaultName is reported by Name() unless NameValue is set.
+const DefaultName = "mock"
+
+// New returns a Gateway satisfying plansprovider.PaymentGateway and WebhookParser.
 func New() *Gateway {
-	return &Gateway{SignatureHeaderValue: "Mock-Signature"}
+	return &Gateway{SignatureHeaderValue: "Mock-Signature", NameValue: DefaultName}
 }
 
-func (m *Gateway) CreateCustomer(_ context.Context, input providers.CreateCustomerInput) (string, error) {
+// Name identifies the gateway.
+func (m *Gateway) Name() string {
+	if m.NameValue == "" {
+		return DefaultName
+	}
+	return m.NameValue
+}
+
+func (m *Gateway) CreateCustomer(_ context.Context, input plansprovider.CreateCustomerInput) (string, error) {
 	m.CreateCustomerCalled = true
 	m.LastCustomerInput = &input
 	return "cus_mock_" + input.Email, nil
 }
 
-func (m *Gateway) CreateCheckoutSession(_ context.Context, input providers.CreateCheckoutInput) (*providers.CheckoutResult, error) {
+func (m *Gateway) CreateCheckoutSession(_ context.Context, input plansprovider.CreateCheckoutInput) (*plansprovider.CheckoutResult, error) {
 	m.CreateCheckoutCalled = true
 	m.LastCheckoutInput = &input
-	return &providers.CheckoutResult{
+	return &plansprovider.CheckoutResult{
 		SessionID:  "cs_mock_session_123",
 		SessionURL: "https://checkout.stripe.com/mock/session",
 	}, nil
@@ -77,14 +90,7 @@ func (m *Gateway) CancelSubscription(_ context.Context, subscriptionID string) e
 	return nil
 }
 
-func (m *Gateway) VerifyWebhookSignature(payload []byte, signature string) ([]byte, error) {
-	if strings.HasPrefix(signature, "whsec_valid_") {
-		return payload, nil
-	}
-	return nil, fmt.Errorf("invalid webhook signature")
-}
-
-func (m *Gateway) ParseEvent(payload []byte, signature string) (*providers.PaymentEvent, error) {
+func (m *Gateway) ParseEvent(payload []byte, signature string) (*plansprovider.PaymentEvent, error) {
 	m.ParseEventCalled = true
 	if m.ParseEventErr != nil {
 		return nil, m.ParseEventErr
@@ -95,7 +101,7 @@ func (m *Gateway) ParseEvent(payload []byte, signature string) (*providers.Payme
 	return nil, fmt.Errorf("mock: ParseEvent not stubbed")
 }
 
-func (m *Gateway) GetSubscriptionStatus(_ context.Context, _ string) (*providers.SubscriptionStatusSnapshot, error) {
+func (m *Gateway) GetSubscriptionStatus(_ context.Context, _ string) (*plansprovider.SubscriptionStatusSnapshot, error) {
 	m.GetSubscriptionStatusCalled = true
 	if m.GetSubscriptionStatusErr != nil {
 		return nil, m.GetSubscriptionStatusErr
@@ -103,13 +109,13 @@ func (m *Gateway) GetSubscriptionStatus(_ context.Context, _ string) (*providers
 	return m.GetSubscriptionStatusReturn, nil
 }
 
-func (m *Gateway) UpdatePaymentMethod(_ context.Context, input providers.UpdatePaymentMethodInput) error {
+func (m *Gateway) UpdatePaymentMethod(_ context.Context, input plansprovider.UpdatePaymentMethodInput) error {
 	m.UpdatePaymentMethodCalled = true
 	m.UpdatePaymentMethodLastInput = &input
 	return m.UpdatePaymentMethodErr
 }
 
-func (m *Gateway) RefundPayment(_ context.Context, input providers.RefundInput) (*providers.RefundResult, error) {
+func (m *Gateway) RefundPayment(_ context.Context, input plansprovider.RefundInput) (*plansprovider.RefundResult, error) {
 	m.RefundPaymentCalled = true
 	m.RefundPaymentLastInput = &input
 	if m.RefundPaymentErr != nil {
@@ -118,10 +124,10 @@ func (m *Gateway) RefundPayment(_ context.Context, input providers.RefundInput) 
 	if m.RefundPaymentReturn != nil {
 		return m.RefundPaymentReturn, nil
 	}
-	return &providers.RefundResult{RefundID: "re_mock_123", Status: "succeeded"}, nil
+	return &plansprovider.RefundResult{RefundID: "re_mock_123", Status: "succeeded"}, nil
 }
 
-func (m *Gateway) CreateBillingPortalSession(_ context.Context, input providers.CreatePortalInput) (*providers.PortalResult, error) {
+func (m *Gateway) CreateBillingPortalSession(_ context.Context, input plansprovider.CreatePortalInput) (*plansprovider.PortalResult, error) {
 	m.CreateBillingPortalCalled = true
 	m.CreateBillingPortalLastInput = &input
 	if m.CreateBillingPortalErr != nil {
@@ -130,7 +136,7 @@ func (m *Gateway) CreateBillingPortalSession(_ context.Context, input providers.
 	if m.CreateBillingPortalReturn != nil {
 		return m.CreateBillingPortalReturn, nil
 	}
-	return &providers.PortalResult{URL: "https://billing.stripe.com/mock/portal"}, nil
+	return &plansprovider.PortalResult{URL: "https://billing.stripe.com/mock/portal"}, nil
 }
 
 func (m *Gateway) SignatureHeader() string {
@@ -140,5 +146,8 @@ func (m *Gateway) SignatureHeader() string {
 	return m.SignatureHeaderValue
 }
 
-// Compile-time check: Gateway satisfies the interface.
-var _ providers.PaymentGateway = (*Gateway)(nil)
+// Compile-time check: Gateway satisfies both ports.
+var (
+	_ plansprovider.PaymentGateway = (*Gateway)(nil)
+	_ plansprovider.WebhookParser  = (*Gateway)(nil)
+)

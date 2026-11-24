@@ -3,171 +3,115 @@ package plansusecases
 import (
 	"context"
 
-	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
-	"golang_boilerplate_module/internal/modules/users/usersdomain/usersrepo"
-	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
-
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
+	"golang_boilerplate_module/internal/modules/users/userscontract"
+	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/errs"
 )
 
-var subscriptionTracer = otel.Tracer("plans.usecases")
-
-// SubscribeInput holds the data required to create a checkout session.
+// SubscribeInput holds the data required to start a checkout.
 type SubscribeInput struct {
-	UserID     int64  `json:"user_id"`
-	UserEmail  string `json:"user_email"`
-	UserName   string `json:"user_name"`
-	PlanSlug   string `json:"plan_slug"`
-	SuccessURL string `json:"success_url"`
-	CancelURL  string `json:"cancel_url"`
+	UserID     int64
+	PlanSlug   string
+	SuccessURL string
+	CancelURL  string
 }
 
-// SubscribeOutput holds the result of creating a checkout session.
+// SubscribeOutput is the gateway checkout session the client must open.
 type SubscribeOutput struct {
-	SessionID  string `json:"session_id"`
-	SessionURL string `json:"session_url"`
+	SessionID  string
+	SessionURL string
 }
 
-// SubscribeUseCase creates a gateway checkout session and persists a local subscription.
-// Reuses User.GatewayCustomerID when present to avoid duplicate customers (D-09).
+// SubscribeUseCase starts a checkout at the payment gateway and records the
+// pending subscription. The gateway customer of a user is created once and
+// reused afterwards.
 type SubscribeUseCase struct {
-	planRepo    plansrepo.PlanRepository
-	subRepo     plansrepo.SubscriptionRepository
-	userRepo    usersrepo.UserRepository
-	gateway     providers.PaymentGateway
-	gatewayName string
-	logger      providers.LoggerProvider
+	plans         plansrepo.PlanRepository
+	subscriptions plansrepo.SubscriptionRepository
+	customers     plansrepo.BillingCustomerRepository
+	accounts      userscontract.Accounts
+	gateway       plansprovider.PaymentGateway
 }
 
-// NewSubscribeUseCase wires all dependencies via fx.
 func NewSubscribeUseCase(
-	cfg *config.Config,
-	planRepo plansrepo.PlanRepository,
-	subRepo plansrepo.SubscriptionRepository,
-	userRepo usersrepo.UserRepository,
-	gateway providers.PaymentGateway,
-	logger providers.LoggerProvider,
-) *SubscribeUseCase {
-	return &SubscribeUseCase{
-		planRepo:    planRepo,
-		subRepo:     subRepo,
-		userRepo:    userRepo,
-		gateway:     gateway,
-		gatewayName: cfg.PaymentGateway.Name,
-		logger:      logger,
-	}
+	plans plansrepo.PlanRepository,
+	subscriptions plansrepo.SubscriptionRepository,
+	customers plansrepo.BillingCustomerRepository,
+	accounts userscontract.Accounts,
+	gateway plansprovider.PaymentGateway,
+) usecase.UseCase[SubscribeInput, SubscribeOutput] {
+	return &SubscribeUseCase{plans: plans, subscriptions: subscriptions, customers: customers, accounts: accounts, gateway: gateway}
 }
 
-// Execute runs the subscribe flow: validate → reuse-or-create gateway customer → checkout session → persist local subscription.
-func (uc *SubscribeUseCase) Execute(ctx context.Context, input SubscribeInput) (*SubscribeOutput, error) {
-	ctx, span := subscriptionTracer.Start(ctx, "SubscribeUseCase.Execute")
-	defer span.End()
-
-	log := observability.LoggerWithTrace(ctx, uc.logger).With(
-		"usecase", "Subscribe",
-		"userId", input.UserID,
-		"planSlug", input.PlanSlug,
-		"gateway", uc.gatewayName,
-	)
-
-	// 1. Reject duplicate active subscription
-	existingSub, _ := uc.subRepo.GetActiveByUserID(ctx, input.UserID)
-	if existingSub != nil {
-		err := plansdomain.AlreadySubscribed()
-		log.Warn("user already has an active subscription")
-		observability.RecordError(span, err)
-		return nil, err
+func (uc *SubscribeUseCase) Execute(ctx context.Context, input SubscribeInput) (SubscribeOutput, error) {
+	// A user holds at most one subscription that grants access.
+	if _, err := uc.subscriptions.GetActiveByUserID(ctx, input.UserID); err == nil {
+		return SubscribeOutput{}, plansdomain.AlreadySubscribed()
+	} else if !errs.IsNotFound(err) {
+		return SubscribeOutput{}, err
 	}
 
-	// 2. Load plan
-	plan, err := uc.planRepo.GetBySlug(ctx, input.PlanSlug)
+	plan, err := uc.plans.GetBySlug(ctx, input.PlanSlug)
 	if err != nil {
-		log.Error("failed to get plan", "error", err.Error())
-		observability.RecordError(span, err)
-		return nil, err
+		return SubscribeOutput{}, err
 	}
-
-	if plan.GatewayPriceID == nil || *plan.GatewayPriceID == "" {
-		err := plansdomain.MissingGatewayPrice()
-		log.Warn("plan has no gateway price configured", "planId", plan.ID)
-		observability.RecordError(span, err)
-		return nil, err
-	}
-
-	span.SetAttributes(
-		attribute.Int64("plan.id", plan.ID),
-		attribute.String("plan.slug", plan.Slug),
-	)
-
-	// 3. Reuse gateway customer if User already has one under the current gateway (D-09 fix)
-	user, err := uc.userRepo.GetByID(ctx, input.UserID)
+	priceID, err := plan.CheckoutPriceID()
 	if err != nil {
-		log.Error("failed to load user", "error", err.Error())
-		observability.RecordError(span, err)
-		return nil, err
+		return SubscribeOutput{}, err
 	}
 
-	var customerID string
-	if user.GatewayCustomerID != nil && *user.GatewayCustomerID != "" &&
-		user.GatewayName != nil && *user.GatewayName == uc.gatewayName {
-		customerID = *user.GatewayCustomerID
-		span.SetAttributes(attribute.Bool("gateway.customer_reused", true))
-	} else {
-		customerID, err = uc.gateway.CreateCustomer(ctx, providers.CreateCustomerInput{
-			Email: input.UserEmail,
-			Name:  input.UserName,
-		})
-		if err != nil {
-			log.Error("failed to create gateway customer", "error", err.Error())
-			observability.RecordError(span, err)
-			return nil, plansdomain.FailedToCreateCustomer()
-		}
-		if err := uc.userRepo.UpdateGatewayCustomer(ctx, user.ID, uc.gatewayName, customerID); err != nil {
-			log.Error("failed to persist gateway customer on user", "error", err.Error())
-			observability.RecordError(span, err)
-			return nil, err
-		}
-		span.SetAttributes(attribute.Bool("gateway.customer_reused", false))
+	customerID, err := uc.gatewayCustomer(ctx, input.UserID)
+	if err != nil {
+		return SubscribeOutput{}, err
 	}
-	span.SetAttributes(attribute.String("gateway.customer_id", customerID))
 
-	// 4. Checkout session
-	result, err := uc.gateway.CreateCheckoutSession(ctx, providers.CreateCheckoutInput{
+	// Gateway calls stay outside any database transaction.
+	session, err := uc.gateway.CreateCheckoutSession(ctx, plansprovider.CreateCheckoutInput{
 		CustomerID: customerID,
-		PriceID:    *plan.GatewayPriceID,
+		PriceID:    priceID,
 		SuccessURL: input.SuccessURL,
 		CancelURL:  input.CancelURL,
 	})
 	if err != nil {
-		log.Error("failed to create checkout session", "error", err.Error())
-		observability.RecordError(span, err)
-		return nil, plansdomain.FailedToCreateCheckout()
+		return SubscribeOutput{}, failed(plansdomain.FailedToCreateCheckout(), err)
 	}
 
-	// 5. Persist local subscription record
-	subscription := &plansdomain.Subscription{
-		UserID:            input.UserID,
-		PlanID:            plan.ID,
-		Status:            plansdomain.StatusIncomplete,
-		GatewayCustomerID: &customerID,
-		GatewayName:       uc.gatewayName,
-	}
-	if _, err := uc.subRepo.Add(ctx, subscription); err != nil {
-		log.Error("failed to create subscription record", "error", err.Error())
-		observability.RecordError(span, err)
-		return nil, plansdomain.FailedToCreateSubscription()
+	pending := plansdomain.StartCheckout(input.UserID, plan.ID(), uc.gateway.Name(), customerID)
+	if _, err := uc.subscriptions.Add(ctx, pending); err != nil {
+		return SubscribeOutput{}, failed(plansdomain.FailedToCreateSubscription(), err)
 	}
 
-	log.Info("checkout session created",
-		"sessionId", result.SessionID,
-		"subscriptionId", subscription.ID)
+	return SubscribeOutput{SessionID: session.SessionID, SessionURL: session.SessionURL}, nil
+}
 
-	return &SubscribeOutput{
-		SessionID:  result.SessionID,
-		SessionURL: result.SessionURL,
-	}, nil
+// gatewayCustomer returns the user's customer at the active gateway,
+// creating it on the first checkout.
+func (uc *SubscribeUseCase) gatewayCustomer(ctx context.Context, userID int64) (string, error) {
+	existing, err := uc.customers.Find(ctx, userID, uc.gateway.Name())
+	if err == nil {
+		return existing.GatewayCustomerID, nil
+	}
+	if !errs.IsNotFound(err) {
+		return "", err
+	}
+
+	account, err := uc.accounts.Get(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	customerID, err := uc.gateway.CreateCustomer(ctx, plansprovider.CreateCustomerInput{Email: account.Email, Name: account.Name})
+	if err != nil {
+		return "", failed(plansdomain.FailedToCreateCustomer(), err)
+	}
+	if err := uc.customers.Add(ctx, &plansdomain.BillingCustomer{
+		UserID:            userID,
+		GatewayName:       uc.gateway.Name(),
+		GatewayCustomerID: customerID,
+	}); err != nil {
+		return "", err
+	}
+	return customerID, nil
 }

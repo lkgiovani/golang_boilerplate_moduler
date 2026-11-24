@@ -144,3 +144,21 @@ func FailedToRefundPayment() *errs.Error {
 func FailedToFetchSubscriptionStatus() *errs.Error {
 	return reportable(errs.Errorf(errs.EINTERNAL, "failed to fetch subscription status from gateway"))
 }
+
+// Plan invariants
+
+func InvalidPlanFeatures() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "features must be a JSON object")
+}
+
+func InvalidPlanCurrency() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "currency cannot be empty")
+}
+
+func InvalidSubscriptionStatus(status string) *errs.Error {
+	return errs.Errorf(errs.EINVALID, "unknown subscription status %q", status)
+}
+
+func BillingCustomerNotFound() *errs.Error {
+	return errs.Errorf(errs.ENOTFOUND, "Billing customer not found")
+}

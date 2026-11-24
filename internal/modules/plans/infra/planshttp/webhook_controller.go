@@ -1,80 +1,57 @@
 package planshttp
 
 import (
-	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	"golang_boilerplate_module/internal/shared/domain/providers"
-	"golang_boilerplate_module/internal/shared/infra/observability"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 
 	"github.com/gofiber/fiber/v2"
-	"go.opentelemetry.io/otel/attribute"
 )
 
-// WebhookController handles parametric /api/webhooks/:gateway POSTs.
-// In single-active-gateway mode (D-11), the controller accepts a request only
-// when :gateway matches the configured PAYMENT_GATEWAY. Any other value
-// returns 404 — the adapter is not registered for that name.
+// WebhookController receives POST /api/webhooks/:gateway. Only the active
+// gateway is served; any other name is not registered (404).
 type WebhookController struct {
-	handleWebhookUC *plansusecases.HandleWebhookUseCase
-	gateway         providers.PaymentGateway
-	gatewayName     string
-	logger          providers.LoggerProvider
+	handleWebhook usecase.UseCase[plansusecases.HandleWebhookInput, usecase.None]
+	parser        plansprovider.WebhookParser
 }
 
-// NewWebhookController wires dependencies.
 func NewWebhookController(
-	cfg *config.Config,
-	handleWebhookUC *plansusecases.HandleWebhookUseCase,
-	gateway providers.PaymentGateway,
-	logger providers.LoggerProvider,
+	handleWebhook usecase.UseCase[plansusecases.HandleWebhookInput, usecase.None],
+	parser plansprovider.WebhookParser,
 ) *WebhookController {
-	return &WebhookController{
-		handleWebhookUC: handleWebhookUC,
-		gateway:         gateway,
-		gatewayName:     cfg.PaymentGateway.Name,
-		logger:          logger,
-	}
+	return &WebhookController{handleWebhook: handleWebhook, parser: parser}
 }
 
-// HandleWebhook handles POST /api/webhooks/:gateway.
+// HandleWebhook authenticates the request with the gateway signature and
+// hands the canonical event to the use case.
 func (ctrl *WebhookController) HandleWebhook(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "WebhookController.HandleWebhook")
-	defer span.End()
-
-	reqGateway := c.Params("gateway")
-	span.SetAttributes(attribute.String("gateway.requested", reqGateway))
-
-	if reqGateway != ctrl.gatewayName {
-		return plansdomain.GatewayNotRegistered(reqGateway)
+	if requested := c.Params("gateway"); requested != ctrl.parser.Name() {
+		return plansdomain.GatewayNotRegistered(requested)
 	}
 
 	payload := c.Body()
-	signature := c.Get(ctrl.gateway.SignatureHeader())
-
 	if len(payload) == 0 {
 		return plansdomain.EmptyWebhookPayload()
 	}
+	signature := c.Get(ctrl.parser.SignatureHeader())
 	if signature == "" {
 		return plansdomain.MissingWebhookSignature()
 	}
 
-	event, err := ctrl.gateway.ParseEvent(payload, signature)
+	event, err := ctrl.parser.ParseEvent(payload, signature)
 	if err != nil {
-		observability.RecordError(span, err)
 		return plansdomain.InvalidWebhookSignature()
 	}
 	if event == nil {
 		return plansdomain.InvalidGatewayEvent()
 	}
 
-	if err := ctrl.handleWebhookUC.Execute(ctx, plansusecases.HandleWebhookInput{
-		GatewayName: ctrl.gatewayName,
+	if _, err := ctrl.handleWebhook.Execute(c.UserContext(), plansusecases.HandleWebhookInput{
+		GatewayName: ctrl.parser.Name(),
 		Event:       event,
 	}); err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
 	return c.SendStatus(fiber.StatusOK)
 }

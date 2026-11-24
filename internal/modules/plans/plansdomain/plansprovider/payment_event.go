@@ -1,13 +1,13 @@
-package providers
+package plansprovider
 
 import (
 	"encoding/json"
 	"time"
+
+	"golang_boilerplate_module/internal/modules/plans/plansdomain"
 )
 
-// PaymentEventType is the canonical gateway-agnostic event category.
-// Adapters map provider-specific event strings (e.g., Stripe "invoice.paid")
-// to one of these constants inside their ParseEvent implementation.
+// PaymentEventType is the canonical, gateway-agnostic event category.
 type PaymentEventType string
 
 const (
@@ -20,20 +20,21 @@ const (
 	PaymentEventUnknown               PaymentEventType = "unknown"
 )
 
-// PaymentEvent is the gateway-agnostic representation of a webhook event.
-// Adapter.ParseEvent returns this; HandleWebhookUseCase consumes it without
-// knowing which gateway produced it.
+// PaymentEvent is a webhook event after the adapter translated it: nothing
+// in it uses the gateway's own vocabulary.
 type PaymentEvent struct {
 	Type                   PaymentEventType
 	GatewayEventID         string
 	GatewayCustomerRef     string
 	GatewaySubscriptionRef string
-	Status                 string
-	CurrentPeriodStart     *time.Time
-	CurrentPeriodEnd       *time.Time
-	CancelAtPeriodEnd      bool
-	AmountCents            *int64
-	Currency               string
-	FailureReason          string
-	RawPayload             json.RawMessage
+	// Status is the subscription status in local terms; empty when the
+	// gateway reported none or one with no local meaning.
+	Status             plansdomain.SubscriptionStatus
+	CurrentPeriodStart *time.Time
+	CurrentPeriodEnd   *time.Time
+	CancelAtPeriodEnd  bool
+	AmountCents        *int64
+	Currency           string
+	FailureReason      string
+	RawPayload         json.RawMessage
 }

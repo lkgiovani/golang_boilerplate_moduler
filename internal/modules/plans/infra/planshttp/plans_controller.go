@@ -5,407 +5,260 @@ import (
 
 	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
-	"golang_boilerplate_module/internal/shared/infra/http/middleware"
-	"golang_boilerplate_module/internal/shared/infra/observability"
 
 	"github.com/gofiber/fiber/v2"
-	"go.opentelemetry.io/otel"
-	"go.opentelemetry.io/otel/attribute"
 )
 
-var tracer = otel.Tracer("plans.http")
-
-// PlansController handles HTTP requests for plan management and subscription endpoints.
+// PlansController translates HTTP requests into plan and subscription use case calls.
 type PlansController struct {
-	createPlanUC            *plansusecases.CreatePlanUseCase
-	updatePlanUC            *plansusecases.UpdatePlanUseCase
-	listPlansUC             *plansusecases.ListPlansUseCase
-	getPlanUC               *plansusecases.GetPlanUseCase
-	deletePlanUC            *plansusecases.DeletePlanUseCase
-	subscribeUC             *plansusecases.SubscribeUseCase
-	getSubscriptionUC       *plansusecases.GetSubscriptionUseCase
-	cancelSubscriptionUC    *plansusecases.CancelSubscriptionUseCase
-	updatePaymentMethodUC   *plansusecases.UpdatePaymentMethodUseCase
-	refundPaymentUC         *plansusecases.RefundPaymentUseCase
-	createBillingPortalUC   *plansusecases.CreateBillingPortalUseCase
-	getSubscriptionStatusUC *plansusecases.GetSubscriptionStatusUseCase
-	logger                  providers.LoggerProvider
+	createPlan            usecase.UseCase[plansusecases.CreatePlanInput, plansusecases.PlanOutput]
+	updatePlan            usecase.UseCase[plansusecases.UpdatePlanInput, plansusecases.PlanOutput]
+	listPlans             usecase.UseCase[plansusecases.ListPlansInput, []plansusecases.PlanOutput]
+	getPlan               usecase.UseCase[plansusecases.GetPlanInput, plansusecases.PlanOutput]
+	deletePlan            usecase.UseCase[plansusecases.DeletePlanInput, usecase.None]
+	subscribe             usecase.UseCase[plansusecases.SubscribeInput, plansusecases.SubscribeOutput]
+	getSubscription       usecase.UseCase[plansusecases.GetSubscriptionInput, plansusecases.SubscriptionOutput]
+	cancelSubscription    usecase.UseCase[plansusecases.CancelSubscriptionInput, usecase.None]
+	updatePaymentMethod   usecase.UseCase[plansusecases.UpdatePaymentMethodInput, usecase.None]
+	refundPayment         usecase.UseCase[plansusecases.RefundPaymentInput, plansusecases.RefundPaymentOutput]
+	createBillingPortal   usecase.UseCase[plansusecases.CreateBillingPortalInput, plansusecases.CreateBillingPortalOutput]
+	getSubscriptionStatus usecase.UseCase[plansusecases.GetSubscriptionStatusInput, plansusecases.GetSubscriptionStatusOutput]
 }
 
-// NewPlansController creates a new PlansController with all required dependencies.
 func NewPlansController(
-	createPlanUC *plansusecases.CreatePlanUseCase,
-	updatePlanUC *plansusecases.UpdatePlanUseCase,
-	listPlansUC *plansusecases.ListPlansUseCase,
-	getPlanUC *plansusecases.GetPlanUseCase,
-	deletePlanUC *plansusecases.DeletePlanUseCase,
-	subscribeUC *plansusecases.SubscribeUseCase,
-	getSubscriptionUC *plansusecases.GetSubscriptionUseCase,
-	cancelSubscriptionUC *plansusecases.CancelSubscriptionUseCase,
-	updatePaymentMethodUC *plansusecases.UpdatePaymentMethodUseCase,
-	refundPaymentUC *plansusecases.RefundPaymentUseCase,
-	createBillingPortalUC *plansusecases.CreateBillingPortalUseCase,
-	getSubscriptionStatusUC *plansusecases.GetSubscriptionStatusUseCase,
-	logger providers.LoggerProvider,
+	createPlan usecase.UseCase[plansusecases.CreatePlanInput, plansusecases.PlanOutput],
+	updatePlan usecase.UseCase[plansusecases.UpdatePlanInput, plansusecases.PlanOutput],
+	listPlans usecase.UseCase[plansusecases.ListPlansInput, []plansusecases.PlanOutput],
+	getPlan usecase.UseCase[plansusecases.GetPlanInput, plansusecases.PlanOutput],
+	deletePlan usecase.UseCase[plansusecases.DeletePlanInput, usecase.None],
+	subscribe usecase.UseCase[plansusecases.SubscribeInput, plansusecases.SubscribeOutput],
+	getSubscription usecase.UseCase[plansusecases.GetSubscriptionInput, plansusecases.SubscriptionOutput],
+	cancelSubscription usecase.UseCase[plansusecases.CancelSubscriptionInput, usecase.None],
+	updatePaymentMethod usecase.UseCase[plansusecases.UpdatePaymentMethodInput, usecase.None],
+	refundPayment usecase.UseCase[plansusecases.RefundPaymentInput, plansusecases.RefundPaymentOutput],
+	createBillingPortal usecase.UseCase[plansusecases.CreateBillingPortalInput, plansusecases.CreateBillingPortalOutput],
+	getSubscriptionStatus usecase.UseCase[plansusecases.GetSubscriptionStatusInput, plansusecases.GetSubscriptionStatusOutput],
 ) *PlansController {
 	return &PlansController{
-		createPlanUC:            createPlanUC,
-		updatePlanUC:            updatePlanUC,
-		listPlansUC:             listPlansUC,
-		getPlanUC:               getPlanUC,
-		deletePlanUC:            deletePlanUC,
-		subscribeUC:             subscribeUC,
-		getSubscriptionUC:       getSubscriptionUC,
-		cancelSubscriptionUC:    cancelSubscriptionUC,
-		updatePaymentMethodUC:   updatePaymentMethodUC,
-		refundPaymentUC:         refundPaymentUC,
-		createBillingPortalUC:   createBillingPortalUC,
-		getSubscriptionStatusUC: getSubscriptionStatusUC,
-		logger:                  logger,
+		createPlan:            createPlan,
+		updatePlan:            updatePlan,
+		listPlans:             listPlans,
+		getPlan:               getPlan,
+		deletePlan:            deletePlan,
+		subscribe:             subscribe,
+		getSubscription:       getSubscription,
+		cancelSubscription:    cancelSubscription,
+		updatePaymentMethod:   updatePaymentMethod,
+		refundPayment:         refundPayment,
+		createBillingPortal:   createBillingPortal,
+		getSubscriptionStatus: getSubscriptionStatus,
 	}
 }
 
 // CreatePlan handles POST /api/plans.
 func (ctrl *PlansController) CreatePlan(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.CreatePlan")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.CreatePlan")
-
-	var input plansusecases.CreatePlanInput
-	if err := c.BodyParser(&input); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+	var req createPlanRequest
+	if err := c.BodyParser(&req); err != nil {
+		return plansdomain.InvalidRequestBody()
 	}
 
-	plan, err := ctrl.createPlanUC.Execute(ctx, input)
+	plan, err := ctrl.createPlan.Execute(c.UserContext(), plansusecases.CreatePlanInput{
+		Name:            req.Name,
+		Slug:            req.Slug,
+		Description:     req.Description,
+		PriceCents:      req.PriceCents,
+		Currency:        req.Currency,
+		BillingInterval: req.BillingInterval,
+		Features:        req.Features,
+		SortOrder:       req.SortOrder,
+		GatewayPriceID:  req.GatewayPriceID,
+	})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	span.SetAttributes(attribute.Int64("plan.id", plan.ID))
-
-	return c.Status(fiber.StatusCreated).JSON(plan)
+	return c.Status(fiber.StatusCreated).JSON(toPlanResponse(plan))
 }
 
 // UpdatePlan handles PUT /api/plans/:id.
 func (ctrl *PlansController) UpdatePlan(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.UpdatePlan")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.UpdatePlan")
-
 	planID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
-		domainErr := plansdomain.InvalidPlanID()
-		log.Warn("failed to parse plan ID", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return plansdomain.InvalidPlanID()
+	}
+	var req updatePlanRequest
+	if err := c.BodyParser(&req); err != nil {
+		return plansdomain.InvalidRequestBody()
 	}
 
-	span.SetAttributes(attribute.Int64("plan.id", planID))
-
-	var input plansusecases.UpdatePlanInput
-	if err := c.BodyParser(&input); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
-	}
-
-	plan, err := ctrl.updatePlanUC.Execute(ctx, planID, input)
+	plan, err := ctrl.updatePlan.Execute(c.UserContext(), plansusecases.UpdatePlanInput{PlanID: planID, Changes: req.changes()})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.Status(fiber.StatusOK).JSON(plan)
+	return c.Status(fiber.StatusOK).JSON(toPlanResponse(plan))
 }
 
 // ListPlans handles GET /api/plans.
 func (ctrl *PlansController) ListPlans(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.ListPlans")
-	defer span.End()
-
-	plans, err := ctrl.listPlansUC.Execute(ctx)
+	plans, err := ctrl.listPlans.Execute(c.UserContext(), plansusecases.ListPlansInput{})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.Status(fiber.StatusOK).JSON(plans)
+	out := make([]planResponse, 0, len(plans))
+	for _, plan := range plans {
+		out = append(out, toPlanResponse(plan))
+	}
+	return c.Status(fiber.StatusOK).JSON(out)
 }
 
 // GetPlan handles GET /api/plans/:slug.
 func (ctrl *PlansController) GetPlan(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.GetPlan")
-	defer span.End()
-
-	slug := c.Params("slug")
-	span.SetAttributes(attribute.String("plan.slug", slug))
-
-	plan, err := ctrl.getPlanUC.Execute(ctx, slug)
+	plan, err := ctrl.getPlan.Execute(c.UserContext(), plansusecases.GetPlanInput{Slug: c.Params("slug")})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.Status(fiber.StatusOK).JSON(plan)
+	return c.Status(fiber.StatusOK).JSON(toPlanResponse(plan))
 }
 
 // DeletePlan handles DELETE /api/plans/:id.
 func (ctrl *PlansController) DeletePlan(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.DeletePlan")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.DeletePlan")
-
 	planID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
-		domainErr := plansdomain.InvalidPlanID()
-		log.Warn("failed to parse plan ID", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return plansdomain.InvalidPlanID()
 	}
-
-	span.SetAttributes(attribute.Int64("plan.id", planID))
-
-	if err := ctrl.deletePlanUC.Execute(ctx, planID); err != nil {
-		observability.RecordError(span, err)
+	if _, err := ctrl.deletePlan.Execute(c.UserContext(), plansusecases.DeletePlanInput{PlanID: planID}); err != nil {
 		return err
 	}
-
 	return c.SendStatus(fiber.StatusNoContent)
-}
-
-// subscribeRequest holds the JSON body for POST /api/subscriptions/checkout.
-type subscribeRequest struct {
-	PlanSlug   string `json:"plan_slug"`
-	SuccessURL string `json:"success_url"`
-	CancelURL  string `json:"cancel_url"`
 }
 
 // Subscribe handles POST /api/subscriptions/checkout.
 func (ctrl *PlansController) Subscribe(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.Subscribe")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.Subscribe")
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-	userEmail := principal.Email
-
-	var body subscribeRequest
-	if err := c.BodyParser(&body); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+	var req subscribeRequest
+	if err := c.BodyParser(&req); err != nil {
+		return plansdomain.InvalidRequestBody()
 	}
 
-	input := plansusecases.SubscribeInput{
-		UserID:     userID,
-		UserEmail:  userEmail,
-		PlanSlug:   body.PlanSlug,
-		SuccessURL: body.SuccessURL,
-		CancelURL:  body.CancelURL,
-	}
-
-	result, err := ctrl.subscribeUC.Execute(ctx, input)
+	session, err := ctrl.subscribe.Execute(c.UserContext(), plansusecases.SubscribeInput{
+		UserID:     principal.UserID,
+		PlanSlug:   req.PlanSlug,
+		SuccessURL: req.SuccessURL,
+		CancelURL:  req.CancelURL,
+	})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.Status(fiber.StatusOK).JSON(result)
+	return c.Status(fiber.StatusOK).JSON(checkoutResponse{SessionID: session.SessionID, SessionURL: session.SessionURL})
 }
 
 // GetSubscription handles GET /api/subscriptions/me.
 func (ctrl *PlansController) GetSubscription(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.GetSubscription")
-	defer span.End()
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-
-	sub, err := ctrl.getSubscriptionUC.Execute(ctx, userID)
+	sub, err := ctrl.getSubscription.Execute(c.UserContext(), plansusecases.GetSubscriptionInput{UserID: principal.UserID})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-
-	return c.Status(fiber.StatusOK).JSON(sub)
+	return c.Status(fiber.StatusOK).JSON(toSubscriptionResponse(sub))
 }
 
 // CancelSubscription handles POST /api/subscriptions/cancel.
 func (ctrl *PlansController) CancelSubscription(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.CancelSubscription")
-	defer span.End()
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-
-	if err := ctrl.cancelSubscriptionUC.Execute(ctx, userID); err != nil {
-		observability.RecordError(span, err)
+	if _, err := ctrl.cancelSubscription.Execute(c.UserContext(), plansusecases.CancelSubscriptionInput{UserID: principal.UserID}); err != nil {
 		return err
 	}
-
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "subscription canceled"})
-}
-
-type updatePaymentMethodRequest struct {
-	PaymentMethodID string `json:"payment_method_id"`
 }
 
 // UpdatePaymentMethod handles POST /api/subscriptions/me/payment-method.
 func (ctrl *PlansController) UpdatePaymentMethod(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.UpdatePaymentMethod")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.UpdatePaymentMethod")
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-
-	var body updatePaymentMethodRequest
-	if err := c.BodyParser(&body); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
-	}
-	if body.PaymentMethodID == "" {
+	var req updatePaymentMethodRequest
+	if err := c.BodyParser(&req); err != nil || req.PaymentMethodID == "" {
 		return plansdomain.InvalidRequestBody()
 	}
 
-	if err := ctrl.updatePaymentMethodUC.Execute(ctx, plansusecases.UpdatePaymentMethodInput{
-		UserID:          userID,
-		PaymentMethodID: body.PaymentMethodID,
+	if _, err := ctrl.updatePaymentMethod.Execute(c.UserContext(), plansusecases.UpdatePaymentMethodInput{
+		UserID:          principal.UserID,
+		PaymentMethodID: req.PaymentMethodID,
 	}); err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "payment method updated"})
 }
 
-type refundPaymentRequest struct {
-	ChargeID    string `json:"charge_id"`
-	AmountCents *int64 `json:"amount_cents,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-}
-
-// RefundPayment handles POST /api/subscriptions/:id/refund (admin-only — wired in routes).
+// RefundPayment handles POST /api/subscriptions/:id/refund (admin only).
 func (ctrl *PlansController) RefundPayment(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.RefundPayment")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.RefundPayment")
-
-	subID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	subscriptionID, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse subscription ID", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
+		return plansdomain.InvalidRequestBody()
 	}
-	span.SetAttributes(attribute.Int64("subscription.id", subID))
-
-	var body refundPaymentRequest
-	if err := c.BodyParser(&body); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
-	}
-	if body.ChargeID == "" {
+	var req refundPaymentRequest
+	if err := c.BodyParser(&req); err != nil || req.ChargeID == "" {
 		return plansdomain.InvalidRequestBody()
 	}
 
-	result, err := ctrl.refundPaymentUC.Execute(ctx, plansusecases.RefundPaymentInput{
-		SubscriptionID: subID,
-		ChargeID:       body.ChargeID,
-		AmountCents:    body.AmountCents,
-		Reason:         body.Reason,
+	result, err := ctrl.refundPayment.Execute(c.UserContext(), plansusecases.RefundPaymentInput{
+		SubscriptionID: subscriptionID,
+		ChargeID:       req.ChargeID,
+		AmountCents:    req.AmountCents,
+		Reason:         req.Reason,
 	})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-	return c.Status(fiber.StatusOK).JSON(result)
-}
-
-type createBillingPortalRequest struct {
-	ReturnURL string `json:"return_url"`
+	return c.Status(fiber.StatusOK).JSON(refundResponse{RefundID: result.RefundID, Status: result.Status})
 }
 
 // CreateBillingPortal handles POST /api/subscriptions/me/portal.
 func (ctrl *PlansController) CreateBillingPortal(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.CreateBillingPortal")
-	defer span.End()
-
-	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.CreateBillingPortal")
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-
-	var body createBillingPortalRequest
-	if err := c.BodyParser(&body); err != nil {
-		domainErr := plansdomain.InvalidRequestBody()
-		log.Warn("failed to parse request body", "error", err.Error())
-		observability.RecordError(span, domainErr)
-		return domainErr
-	}
-	if body.ReturnURL == "" {
+	var req createBillingPortalRequest
+	if err := c.BodyParser(&req); err != nil || req.ReturnURL == "" {
 		return plansdomain.InvalidRequestBody()
 	}
 
-	result, err := ctrl.createBillingPortalUC.Execute(ctx, plansusecases.CreateBillingPortalInput{
-		UserID:    userID,
-		ReturnURL: body.ReturnURL,
+	result, err := ctrl.createBillingPortal.Execute(c.UserContext(), plansusecases.CreateBillingPortalInput{
+		UserID:    principal.UserID,
+		ReturnURL: req.ReturnURL,
 	})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-	return c.Status(fiber.StatusOK).JSON(result)
+	return c.Status(fiber.StatusOK).JSON(portalResponse{URL: result.URL})
 }
 
 // GetSubscriptionStatus handles GET /api/subscriptions/me/status.
 func (ctrl *PlansController) GetSubscriptionStatus(c *fiber.Ctx) error {
-	ctx, span := tracer.Start(c.UserContext(), "PlansController.GetSubscriptionStatus")
-	defer span.End()
-
 	principal, ok := httpauth.PrincipalFrom(c)
-	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-
-	result, err := ctrl.getSubscriptionStatusUC.Execute(ctx, userID)
+	status, err := ctrl.getSubscriptionStatus.Execute(c.UserContext(), plansusecases.GetSubscriptionStatusInput{UserID: principal.UserID})
 	if err != nil {
-		observability.RecordError(span, err)
 		return err
 	}
-	return c.Status(fiber.StatusOK).JSON(result)
+	return c.Status(fiber.StatusOK).JSON(subscriptionStatusResponse{
+		Status:             status.Status,
+		CurrentPeriodStart: status.CurrentPeriodStart,
+		CurrentPeriodEnd:   status.CurrentPeriodEnd,
+		CancelAtPeriodEnd:  status.CancelAtPeriodEnd,
+	})
 }

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 )
 
 // TestSubscriptionStatus_ReturnsSnapshot returns the gateway-reported status snapshot.
@@ -20,7 +20,7 @@ func TestSubscriptionStatus_ReturnsSnapshot(t *testing.T) {
 
 	periodStart := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	periodEnd := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	mockGateway.GetSubscriptionStatusReturn = &providers.SubscriptionStatusSnapshot{
+	mockGateway.GetSubscriptionStatusReturn = &plansprovider.SubscriptionStatusSnapshot{
 		Status:             "active",
 		CurrentPeriodStart: &periodStart,
 		CurrentPeriodEnd:   &periodEnd,

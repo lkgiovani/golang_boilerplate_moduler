@@ -6,7 +6,7 @@ import (
 	"net/http"
 	"testing"
 
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 )
 
 // TestPortal_ReturnsURL (D-20) verifies that POST /api/subscriptions/me/portal
@@ -20,7 +20,7 @@ func TestPortal_ReturnsURL(t *testing.T) {
 	planID := seedPlan(t, "basic", "price_basic_123")
 	_ = seedActiveSubscription(t, userID, planID, "cus_mock_portal", "sub_mock_portal")
 
-	mockGateway.CreateBillingPortalReturn = &providers.PortalResult{
+	mockGateway.CreateBillingPortalReturn = &plansprovider.PortalResult{
 		URL: "https://billing.stripe.com/portal/expected",
 	}
 

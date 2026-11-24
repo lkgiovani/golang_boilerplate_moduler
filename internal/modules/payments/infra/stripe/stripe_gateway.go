@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"golang_boilerplate_module/internal/config"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 
 	stripe "github.com/stripe/stripe-go/v82"
 	billingportal "github.com/stripe/stripe-go/v82/billingportal/session"
@@ -17,14 +17,18 @@ import (
 	"github.com/stripe/stripe-go/v82/webhook"
 )
 
-// StripeGateway implements providers.PaymentGateway using the Stripe API.
+// GatewayName identifies this adapter in configuration, routes and stored references.
+const GatewayName = "stripe"
+
+// StripeGateway implements plansprovider.PaymentGateway and
+// plansprovider.WebhookParser using the Stripe API.
 type StripeGateway struct {
 	secretKey     string
 	webhookSecret string
 }
 
 // NewStripeGateway creates a new StripeGateway and sets the global Stripe API key.
-func NewStripeGateway(cfg *config.Config) providers.PaymentGateway {
+func NewStripeGateway(cfg *config.Config) *StripeGateway {
 	stripe.Key = cfg.Stripe.SecretKey
 	return &StripeGateway{
 		secretKey:     cfg.Stripe.SecretKey,
@@ -32,8 +36,11 @@ func NewStripeGateway(cfg *config.Config) providers.PaymentGateway {
 	}
 }
 
+// Name identifies the gateway.
+func (*StripeGateway) Name() string { return GatewayName }
+
 // CreateCustomer creates a customer in Stripe and returns the customer ID.
-func (g *StripeGateway) CreateCustomer(ctx context.Context, input providers.CreateCustomerInput) (string, error) {
+func (g *StripeGateway) CreateCustomer(ctx context.Context, input plansprovider.CreateCustomerInput) (string, error) {
 	params := &stripe.CustomerParams{
 		Email: stripe.String(input.Email),
 		Name:  stripe.String(input.Name),
@@ -46,7 +53,7 @@ func (g *StripeGateway) CreateCustomer(ctx context.Context, input providers.Crea
 }
 
 // CreateCheckoutSession creates a Stripe Checkout Session for subscription billing.
-func (g *StripeGateway) CreateCheckoutSession(ctx context.Context, input providers.CreateCheckoutInput) (*providers.CheckoutResult, error) {
+func (g *StripeGateway) CreateCheckoutSession(ctx context.Context, input plansprovider.CreateCheckoutInput) (*plansprovider.CheckoutResult, error) {
 	params := &stripe.CheckoutSessionParams{
 		Customer: stripe.String(input.CustomerID),
 		Mode:     stripe.String(string(stripe.CheckoutSessionModeSubscription)),
@@ -63,7 +70,7 @@ func (g *StripeGateway) CreateCheckoutSession(ctx context.Context, input provide
 	if err != nil {
 		return nil, err
 	}
-	return &providers.CheckoutResult{
+	return &plansprovider.CheckoutResult{
 		SessionID:  s.ID,
 		SessionURL: s.URL,
 	}, nil
@@ -75,17 +82,8 @@ func (g *StripeGateway) CancelSubscription(ctx context.Context, subscriptionID s
 	return err
 }
 
-// VerifyWebhookSignature validates the payload and signature and returns the payload unchanged.
-func (g *StripeGateway) VerifyWebhookSignature(payload []byte, signature string) ([]byte, error) {
-	_, err := webhook.ConstructEvent(payload, signature, g.webhookSecret)
-	if err != nil {
-		return nil, err
-	}
-	return payload, nil
-}
-
 // ParseEvent verifies the signature and translates the Stripe event to a canonical PaymentEvent.
-func (g *StripeGateway) ParseEvent(payload []byte, signature string) (*providers.PaymentEvent, error) {
+func (g *StripeGateway) ParseEvent(payload []byte, signature string) (*plansprovider.PaymentEvent, error) {
 	evt, err := webhook.ConstructEvent(payload, signature, g.webhookSecret)
 	if err != nil {
 		return nil, err
@@ -94,13 +92,13 @@ func (g *StripeGateway) ParseEvent(payload []byte, signature string) (*providers
 }
 
 // GetSubscriptionStatus fetches the live subscription state and projects it to the canonical shape.
-func (g *StripeGateway) GetSubscriptionStatus(ctx context.Context, subscriptionID string) (*providers.SubscriptionStatusSnapshot, error) {
+func (g *StripeGateway) GetSubscriptionStatus(ctx context.Context, subscriptionID string) (*plansprovider.SubscriptionStatusSnapshot, error) {
 	sub, err := subscription.Get(subscriptionID, nil)
 	if err != nil {
 		return nil, err
 	}
-	snap := &providers.SubscriptionStatusSnapshot{
-		Status:            string(sub.Status),
+	snap := &plansprovider.SubscriptionStatusSnapshot{
+		Status:            mapSubscriptionStatus(string(sub.Status)),
 		CancelAtPeriodEnd: sub.CancelAtPeriodEnd,
 	}
 	// stripe-go v82 pins API version 2025-04-30.basil where period bounds live
@@ -120,7 +118,7 @@ func (g *StripeGateway) GetSubscriptionStatus(ctx context.Context, subscriptionI
 }
 
 // UpdatePaymentMethod attaches a payment method to the customer and sets it as default.
-func (g *StripeGateway) UpdatePaymentMethod(ctx context.Context, input providers.UpdatePaymentMethodInput) error {
+func (g *StripeGateway) UpdatePaymentMethod(ctx context.Context, input plansprovider.UpdatePaymentMethodInput) error {
 	_, err := paymentmethod.Attach(input.PaymentMethodID, &stripe.PaymentMethodAttachParams{
 		Customer: stripe.String(input.CustomerID),
 	})
@@ -136,7 +134,7 @@ func (g *StripeGateway) UpdatePaymentMethod(ctx context.Context, input providers
 }
 
 // RefundPayment issues a refund on the given charge.
-func (g *StripeGateway) RefundPayment(ctx context.Context, input providers.RefundInput) (*providers.RefundResult, error) {
+func (g *StripeGateway) RefundPayment(ctx context.Context, input plansprovider.RefundInput) (*plansprovider.RefundResult, error) {
 	params := &stripe.RefundParams{
 		Charge: stripe.String(input.ChargeID),
 	}
@@ -150,14 +148,14 @@ func (g *StripeGateway) RefundPayment(ctx context.Context, input providers.Refun
 	if err != nil {
 		return nil, err
 	}
-	return &providers.RefundResult{
+	return &plansprovider.RefundResult{
 		RefundID: r.ID,
 		Status:   string(r.Status),
 	}, nil
 }
 
 // CreateBillingPortalSession returns a URL to the Stripe-hosted customer portal.
-func (g *StripeGateway) CreateBillingPortalSession(ctx context.Context, input providers.CreatePortalInput) (*providers.PortalResult, error) {
+func (g *StripeGateway) CreateBillingPortalSession(ctx context.Context, input plansprovider.CreatePortalInput) (*plansprovider.PortalResult, error) {
 	s, err := billingportal.New(&stripe.BillingPortalSessionParams{
 		Customer:  stripe.String(input.CustomerID),
 		ReturnURL: stripe.String(input.ReturnURL),
@@ -165,7 +163,7 @@ func (g *StripeGateway) CreateBillingPortalSession(ctx context.Context, input pr
 	if err != nil {
 		return nil, err
 	}
-	return &providers.PortalResult{URL: s.URL}, nil
+	return &plansprovider.PortalResult{URL: s.URL}, nil
 }
 
 // SignatureHeader returns the Stripe webhook signature header name.

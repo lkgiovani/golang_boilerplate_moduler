@@ -4,12 +4,15 @@ import (
 	"context"
 
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	sharedrepo "golang_boilerplate_module/internal/shared/domain/repositories"
 )
 
-// PlanRepository defines the contract for plan data access.
+// PlanRepository stores the plan catalog. Lookups return ENOTFOUND
+// (plansdomain.PlanNotFound) when the plan does not exist.
 type PlanRepository interface {
-	sharedrepo.GenericRepository[plansdomain.Plan, int64]
+	// Add and Save return the plan as persisted (id and timestamps filled).
+	Add(ctx context.Context, plan *plansdomain.Plan) (*plansdomain.Plan, error)
+	Save(ctx context.Context, plan *plansdomain.Plan) (*plansdomain.Plan, error)
+	GetByID(ctx context.Context, id int64) (*plansdomain.Plan, error)
 	GetBySlug(ctx context.Context, slug string) (*plansdomain.Plan, error)
-	ListActive(ctx context.Context) ([]plansdomain.Plan, error)
+	ListActive(ctx context.Context) ([]*plansdomain.Plan, error)
 }

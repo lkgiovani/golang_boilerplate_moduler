@@ -1,220 +1,121 @@
-package plansusecases
+package plansusecases_test
 
 import (
 	"context"
+	"errors"
 	"testing"
-	"time"
 
+	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
+	"golang_boilerplate_module/internal/shared/domain/providers/providerstest"
 )
 
-// --- in-memory event repo ---------------------------------------------------
-
-type stubEventRepo struct {
-	byKey     map[string]*plansdomain.PaymentEvent
-	added     []*plansdomain.PaymentEvent
-	processed []int64
-	failed    map[int64]string
-	nextID    int64
+func webhook(subs *fakeSubscriptions, events *fakeEvents, evt *plansprovider.PaymentEvent) error {
+	uc := plansusecases.NewHandleWebhookUseCase(subs, events, providerstest.InlineTx{}, providerstest.NopLogger{})
+	_, err := uc.Execute(context.Background(), plansusecases.HandleWebhookInput{GatewayName: "stripe", Event: evt})
+	return err
 }
 
-func newStubEventRepo() *stubEventRepo {
-	return &stubEventRepo{
-		byKey:  map[string]*plansdomain.PaymentEvent{},
-		failed: map[int64]string{},
+func pendingSubscription(subs *fakeSubscriptions) {
+	subs.seed(plansdomain.StartCheckout(7, 1, "stripe", "cus_1"))
+}
+
+func TestHandleWebhook_CheckoutCompletedActivates(t *testing.T) {
+	subs, events := &fakeSubscriptions{}, &fakeEvents{}
+	pendingSubscription(subs)
+
+	err := webhook(subs, events, &plansprovider.PaymentEvent{
+		Type: plansprovider.PaymentEventCheckoutCompleted, GatewayEventID: "evt_1",
+		GatewayCustomerRef: "cus_1", GatewaySubscriptionRef: "sub_1",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-}
-
-func key(name, id string) string { return name + "|" + id }
-
-func (s *stubEventRepo) GetByGatewayEventID(_ context.Context, gatewayName, gatewayEventID string) (*plansdomain.PaymentEvent, error) {
-	if pe, ok := s.byKey[key(gatewayName, gatewayEventID)]; ok {
-		return pe, nil
+	if id, ok := subs.rows[0].GatewaySubscriptionID(); subs.rows[0].Status() != plansdomain.StatusActive || !ok || id != "sub_1" {
+		t.Fatal("checkout completion must activate the pending subscription")
 	}
-	return nil, plansdomain.PaymentEventNotFound()
-}
-func (s *stubEventRepo) Add(_ context.Context, pe *plansdomain.PaymentEvent) (*plansdomain.PaymentEvent, error) {
-	s.nextID++
-	pe.ID = s.nextID
-	s.added = append(s.added, pe)
-	s.byKey[key(pe.GatewayName, pe.GatewayEventID)] = pe
-	return pe, nil
-}
-func (s *stubEventRepo) GetByID(_ context.Context, id int64) (*plansdomain.PaymentEvent, error) {
-	for _, pe := range s.added {
-		if pe.ID == id {
-			return pe, nil
-		}
-	}
-	return nil, plansdomain.PaymentEventNotFound()
-}
-func (s *stubEventRepo) UpdateByID(_ context.Context, _ int64, _ map[string]any) (*plansdomain.PaymentEvent, error) {
-	return nil, nil
-}
-func (s *stubEventRepo) DeleteByID(_ context.Context, _ int64) error { return nil }
-func (s *stubEventRepo) DeleteAll(_ context.Context) error           { return nil }
-func (s *stubEventRepo) MarkProcessed(_ context.Context, id int64) error {
-	s.processed = append(s.processed, id)
-	for _, pe := range s.added {
-		if pe.ID == id {
-			pe.Processed = true
-		}
-	}
-	return nil
-}
-func (s *stubEventRepo) MarkFailed(_ context.Context, id int64, msg string) error {
-	s.failed[id] = msg
-	return nil
-}
-
-// --- sub repo with a preloaded subscription ---------------------------------
-
-type stubSubRepoForWebhook struct {
-	byGatewaySubID  map[string]*plansdomain.Subscription
-	byGatewayCustID map[string]*plansdomain.Subscription
-	lastUpdates     map[int64]map[string]any
-}
-
-func newStubSubRepoForWebhook() *stubSubRepoForWebhook {
-	return &stubSubRepoForWebhook{
-		byGatewaySubID:  map[string]*plansdomain.Subscription{},
-		byGatewayCustID: map[string]*plansdomain.Subscription{},
-		lastUpdates:     map[int64]map[string]any{},
+	if !events.rows["stripe|evt_1"].Processed {
+		t.Fatal("event must be marked processed")
 	}
 }
 
-func (s *stubSubRepoForWebhook) GetActiveByUserID(_ context.Context, _ int64) (*plansdomain.Subscription, error) {
-	return nil, plansdomain.ActiveSubscriptionNotFound()
-}
-func (s *stubSubRepoForWebhook) GetByGatewaySubscriptionID(_ context.Context, gatewayName, id string) (*plansdomain.Subscription, error) {
-	if sub, ok := s.byGatewaySubID[key(gatewayName, id)]; ok {
-		return sub, nil
-	}
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepoForWebhook) GetByGatewayCustomerID(_ context.Context, gatewayName, id string) (*plansdomain.Subscription, error) {
-	if sub, ok := s.byGatewayCustID[key(gatewayName, id)]; ok {
-		return sub, nil
-	}
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepoForWebhook) Add(_ context.Context, sub *plansdomain.Subscription) (*plansdomain.Subscription, error) {
-	return sub, nil
-}
-func (s *stubSubRepoForWebhook) GetByID(_ context.Context, _ int64) (*plansdomain.Subscription, error) {
-	return nil, plansdomain.SubscriptionNotFound()
-}
-func (s *stubSubRepoForWebhook) UpdateByID(_ context.Context, id int64, updates map[string]any) (*plansdomain.Subscription, error) {
-	s.lastUpdates[id] = updates
-	return nil, nil
-}
-func (s *stubSubRepoForWebhook) DeleteByID(_ context.Context, _ int64) error { return nil }
-func (s *stubSubRepoForWebhook) DeleteAll(_ context.Context) error           { return nil }
+func TestHandleWebhook_DuplicateDeliveryIsAppliedOnce(t *testing.T) {
+	subs, events := &fakeSubscriptions{}, &fakeEvents{}
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active.Activate("sub_1")
+	subs.seed(active)
 
-// --- tests ------------------------------------------------------------------
+	canceled := &plansprovider.PaymentEvent{Type: plansprovider.PaymentEventSubscriptionCanceled, GatewayEventID: "evt_2", GatewaySubscriptionRef: "sub_1"}
+	if err := webhook(subs, events, canceled); err != nil {
+		t.Fatal(err)
+	}
+	saves := events.saves
 
-func TestHandleWebhook_CheckoutCompleted(t *testing.T) {
-	subRepo := newStubSubRepoForWebhook()
-	sub := &plansdomain.Subscription{ID: 7, UserID: 1, PlanID: 2, GatewayName: "stripe"}
-	subRepo.byGatewayCustID[key("stripe", "cus_abc")] = sub
-
-	evt := &providers.PaymentEvent{
-		Type:                   providers.PaymentEventCheckoutCompleted,
-		GatewayEventID:         "evt_1",
-		GatewayCustomerRef:     "cus_abc",
-		GatewaySubscriptionRef: "sub_xyz",
+	// Same event id again, now describing something else: it must be ignored.
+	replay := &plansprovider.PaymentEvent{Type: plansprovider.PaymentEventPaymentSucceeded, GatewayEventID: "evt_2", GatewaySubscriptionRef: "sub_1"}
+	if err := webhook(subs, events, replay); err != nil {
+		t.Fatal(err)
 	}
-	uc := NewHandleWebhookUseCase(subRepo, newStubEventRepo(), logProvider{})
-	if err := uc.Execute(context.Background(), HandleWebhookInput{GatewayName: "stripe", Event: evt}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	updates, ok := subRepo.lastUpdates[7]
-	if !ok {
-		t.Fatal("expected UpdateByID to be called on subscription 7")
-	}
-	if updates["status"] != "active" {
-		t.Errorf("expected status=active, got %v", updates["status"])
-	}
-	if updates["gateway_subscription_id"] != "sub_xyz" {
-		t.Errorf("expected gateway_subscription_id=sub_xyz, got %v", updates["gateway_subscription_id"])
+	if subs.rows[0].Status() != plansdomain.StatusCanceled || events.saves != saves {
+		t.Fatal("a processed event must not be applied again")
 	}
 }
 
-func TestHandleWebhook_PaymentSucceeded_SetsActiveAndPeriod(t *testing.T) {
-	subRepo := newStubSubRepoForWebhook()
-	sub := &plansdomain.Subscription{ID: 8, GatewayName: "stripe"}
-	subRepo.byGatewaySubID[key("stripe", "sub_abc")] = sub
+// A failed event must stay unprocessed so the gateway retry applies it.
+func TestHandleWebhook_FailureIsRetried(t *testing.T) {
+	subs, events := &fakeSubscriptions{saveErr: errors.New("db down")}, &fakeEvents{}
+	pendingSubscription(subs)
+	evt := &plansprovider.PaymentEvent{
+		Type: plansprovider.PaymentEventCheckoutCompleted, GatewayEventID: "evt_3",
+		GatewayCustomerRef: "cus_1", GatewaySubscriptionRef: "sub_1",
+	}
 
-	start := time.Unix(1700000000, 0)
-	end := time.Unix(1702592000, 0)
-	evt := &providers.PaymentEvent{
-		Type:                   providers.PaymentEventPaymentSucceeded,
-		GatewayEventID:         "evt_2",
-		GatewaySubscriptionRef: "sub_abc",
-		CurrentPeriodStart:     &start,
-		CurrentPeriodEnd:       &end,
+	if err := webhook(subs, events, evt); err == nil {
+		t.Fatal("the failure must reach the gateway so it retries")
 	}
-	uc := NewHandleWebhookUseCase(subRepo, newStubEventRepo(), logProvider{})
-	if err := uc.Execute(context.Background(), HandleWebhookInput{GatewayName: "stripe", Event: evt}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
+	logged := events.rows["stripe|evt_3"]
+	if logged.Processed || logged.Error == nil {
+		t.Fatalf("failed event must be logged as unprocessed with its reason: %+v", logged)
 	}
-	updates := subRepo.lastUpdates[8]
-	if updates["status"] != "active" {
-		t.Errorf("expected status=active, got %v", updates["status"])
+
+	subs.saveErr = nil
+	if err := webhook(subs, events, evt); err != nil {
+		t.Fatalf("retry: %v", err)
 	}
-	if updates["current_period_start"] != start {
-		t.Errorf("period_start mismatch: %v", updates["current_period_start"])
+	if subs.rows[0].Status() != plansdomain.StatusActive || !events.rows["stripe|evt_3"].Processed {
+		t.Fatal("the retry must apply the event")
 	}
 }
 
-func TestHandleWebhook_UnknownEventSkips(t *testing.T) {
-	subRepo := newStubSubRepoForWebhook()
-	eventRepo := newStubEventRepo()
+func TestHandleWebhook_SubscriptionUpdatedSyncsStatus(t *testing.T) {
+	subs, events := &fakeSubscriptions{}, &fakeEvents{}
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active.Activate("sub_1")
+	subs.seed(active)
 
-	evt := &providers.PaymentEvent{
-		Type:           providers.PaymentEventUnknown,
-		GatewayEventID: "evt_unknown",
+	err := webhook(subs, events, &plansprovider.PaymentEvent{
+		Type: plansprovider.PaymentEventSubscriptionUpdated, GatewayEventID: "evt_4",
+		GatewaySubscriptionRef: "sub_1", Status: plansdomain.StatusPastDue, CancelAtPeriodEnd: true,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	uc := NewHandleWebhookUseCase(subRepo, eventRepo, logProvider{})
-	if err := uc.Execute(context.Background(), HandleWebhookInput{GatewayName: "stripe", Event: evt}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(eventRepo.processed) != 1 {
-		t.Errorf("expected exactly one MarkProcessed call, got %d", len(eventRepo.processed))
-	}
-	if len(subRepo.lastUpdates) != 0 {
-		t.Errorf("unknown events must not trigger any subscription update, got %d", len(subRepo.lastUpdates))
+	if s := subs.rows[0].Snapshot(); s.Status != plansdomain.StatusPastDue || !s.CancelAtPeriodEnd {
+		t.Fatalf("unexpected state: %+v", s)
 	}
 }
 
-func TestHandleWebhook_Idempotent(t *testing.T) {
-	subRepo := newStubSubRepoForWebhook()
-	eventRepo := newStubEventRepo()
+func TestHandleWebhook_UnknownEventAndUnknownSubscriptionAreAcknowledged(t *testing.T) {
+	subs, events := &fakeSubscriptions{}, &fakeEvents{}
 
-	// Pre-insert an already-processed event record for the same (gateway, event id).
-	eventRepo.nextID = 99
-	processed := &plansdomain.PaymentEvent{
-		ID:             100,
-		GatewayName:    "stripe",
-		GatewayEventID: "evt_dup",
-		Processed:      true,
+	if err := webhook(subs, events, &plansprovider.PaymentEvent{Type: plansprovider.PaymentEventUnknown, GatewayEventID: "evt_5"}); err != nil {
+		t.Fatal(err)
 	}
-	eventRepo.byKey[key("stripe", "evt_dup")] = processed
-
-	evt := &providers.PaymentEvent{
-		Type:                   providers.PaymentEventPaymentSucceeded,
-		GatewayEventID:         "evt_dup",
-		GatewaySubscriptionRef: "sub_xyz",
+	if err := webhook(subs, events, &plansprovider.PaymentEvent{Type: plansprovider.PaymentEventPaymentFailed, GatewayEventID: "evt_6", GatewaySubscriptionRef: "sub_unknown"}); err != nil {
+		t.Fatal(err)
 	}
-	uc := NewHandleWebhookUseCase(subRepo, eventRepo, logProvider{})
-	if err := uc.Execute(context.Background(), HandleWebhookInput{GatewayName: "stripe", Event: evt}); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if len(subRepo.lastUpdates) != 0 {
-		t.Error("idempotent re-delivery must not re-apply updates")
-	}
-	if len(eventRepo.processed) != 0 {
-		t.Error("idempotent re-delivery must not call MarkProcessed again")
+	if !events.rows["stripe|evt_5"].Processed || !events.rows["stripe|evt_6"].Processed {
+		t.Fatal("events with no local effect are acknowledged")
 	}
 }

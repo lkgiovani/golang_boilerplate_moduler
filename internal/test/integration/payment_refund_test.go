@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"testing"
 
-	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 )
 
 // TestRefund_AdminHappyPath issues a refund as admin and asserts gateway invocation.
@@ -23,7 +23,7 @@ func TestRefund_AdminHappyPath(t *testing.T) {
 	planID := seedPlan(t, "pro-refund", "price_pro_refund")
 	subID := seedActiveSubscription(t, userID, planID, "cus_refund", "sub_refund_123")
 
-	mockGateway.RefundPaymentReturn = &providers.RefundResult{
+	mockGateway.RefundPaymentReturn = &plansprovider.RefundResult{
 		RefundID: "re_expected",
 		Status:   "succeeded",
 	}
