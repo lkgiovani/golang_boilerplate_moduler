@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"golang_boilerplate_module/internal/shared/domain/providers"
@@ -30,10 +31,10 @@ func (r *RedisCacheProvider) Get(ctx context.Context, key string) (string, error
 
 	val, err := r.client.Get(ctx, key).Result()
 	if err != nil {
-		if err == redis.Nil {
+		if errors.Is(err, redis.Nil) {
 			span.SetAttributes(attribute.Bool("cache.hit", false))
 			span.SetStatus(codes.Ok, "cache miss")
-			return "", redis.Nil
+			return "", providers.ErrCacheMiss
 		}
 		span.SetStatus(codes.Error, "get failed")
 		span.RecordError(err)

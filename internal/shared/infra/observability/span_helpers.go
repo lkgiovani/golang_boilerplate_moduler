@@ -5,6 +5,7 @@ import (
 
 	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httperr"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -16,7 +17,7 @@ import (
 //
 // Attributes set:
 //
-//	http.response.status_code — from errs.HTTPStatus(code)
+//	http.response.status_code — from httperr.Status(code)
 //	error.type                 — the lowercase string value of the code
 //
 // This function is the single integration point between domain errors
@@ -31,7 +32,7 @@ func RecordError(span oteltrace.Span, err error) {
 	if code == "" {
 		code = errs.EINTERNAL
 	}
-	status := errs.HTTPStatus(code)
+	status := httperr.Status(code)
 	msg := errs.ErrorMessage(err)
 
 	span.SetAttributes(

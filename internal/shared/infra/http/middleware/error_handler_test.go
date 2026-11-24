@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -34,8 +35,9 @@ func (l *recordingLogger) Error(msg string, fields ...any) {
 	l.lastMsg = msg
 	l.lastFields = fields
 }
-func (l *recordingLogger) With(args ...any) providers.LoggerProvider { return l }
-func (l *recordingLogger) Sync() error                               { return nil }
+func (l *recordingLogger) With(args ...any) providers.LoggerProvider            { return l }
+func (l *recordingLogger) WithContext(context.Context) providers.LoggerProvider { return l }
+func (l *recordingLogger) Sync() error                                          { return nil }
 
 // buildApp returns a Fiber app configured with the error handler,
 // registering a single route whose handler returns the provided error.

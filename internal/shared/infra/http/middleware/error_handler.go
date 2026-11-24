@@ -5,6 +5,7 @@ import (
 
 	"golang_boilerplate_module/internal/shared/domain/errs"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httperr"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -49,10 +50,11 @@ func NewErrorHandler(rootLogger providers.LoggerProvider) fiber.ErrorHandler {
 			logger.Error(domainErr.Message,
 				"code", string(domainErr.Code),
 				"metadata", domainErr.Metadata,
+				"cause", causeOf(domainErr),
 			)
 		}
 
-		status := errs.HTTPStatus(domainErr.Code)
+		status := httperr.Status(domainErr.Code)
 		label, ok := httpErrorLabel[domainErr.Code]
 		if !ok {
 			label = httpErrorLabel[errs.EINTERNAL]
@@ -92,4 +94,13 @@ func toDomainError(err error) *errs.Error {
 	wrapped := errs.Wrap(errs.EINTERNAL, err, "Internal server error")
 	wrapped.Reportable = true
 	return wrapped
+}
+
+// causeOf renders the wrapped error chain for the log line. It is never
+// written to the response body.
+func causeOf(e *errs.Error) string {
+	if e.Cause == nil {
+		return ""
+	}
+	return e.Cause.Error()
 }

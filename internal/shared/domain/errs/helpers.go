@@ -49,3 +49,22 @@ func ErrorMessage(err error) string {
 	}
 	return "Internal error."
 }
+
+// IsNotFound reports whether err carries the ENOTFOUND code. Use cases use it
+// to tell "the thing does not exist" apart from an infrastructure failure.
+func IsNotFound(err error) bool {
+	return err != nil && ErrorCode(err) == ENOTFOUND
+}
+
+// IsReportable reports whether err is an unexpected failure that must be
+// logged at error level (as opposed to an expected business rejection).
+func IsReportable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var e *Error
+	if errors.As(err, &e) {
+		return e.Reportable
+	}
+	return true
+}

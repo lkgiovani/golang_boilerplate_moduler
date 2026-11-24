@@ -68,9 +68,10 @@ func (m *mockUserRepo) UpdateGatewayCustomer(ctx context.Context, userID int64, 
 
 type mockLogger struct{}
 
-func (l *mockLogger) Info(msg string, fields ...any)            {}
-func (l *mockLogger) Warn(msg string, fields ...any)            {}
-func (l *mockLogger) Error(msg string, fields ...any)           {}
-func (l *mockLogger) Debug(msg string, fields ...any)           {}
-func (l *mockLogger) Sync() error                               { return nil }
-func (l *mockLogger) With(args ...any) providers.LoggerProvider { return l }
+func (l *mockLogger) Info(msg string, fields ...any)                       {}
+func (l *mockLogger) Warn(msg string, fields ...any)                       {}
+func (l *mockLogger) Error(msg string, fields ...any)                      {}
+func (l *mockLogger) Debug(msg string, fields ...any)                      {}
+func (l *mockLogger) Sync() error                                          { return nil }
+func (l *mockLogger) With(args ...any) providers.LoggerProvider            { return l }
+func (l *mockLogger) WithContext(context.Context) providers.LoggerProvider { return l }

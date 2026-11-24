@@ -2,10 +2,11 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
-	"github.com/redis/go-redis/v9"
+	"golang_boilerplate_module/internal/shared/domain/providers"
 )
 
 func TestCacheProvider_SetAndGet(t *testing.T) {
@@ -83,8 +84,8 @@ func TestCacheProvider_GetNonExistent(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for non-existent key, got nil")
 	}
-	if err != redis.Nil {
-		t.Fatalf("expected redis.Nil error, got %v", err)
+	if !errors.Is(err, providers.ErrCacheMiss) {
+		t.Fatalf("expected providers.ErrCacheMiss, got %v", err)
 	}
 	if val != "" {
 		t.Fatalf("expected empty string for non-existent key, got %q", val)

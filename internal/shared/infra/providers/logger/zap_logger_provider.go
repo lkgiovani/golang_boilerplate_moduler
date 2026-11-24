@@ -1,8 +1,12 @@
 package logger
 
 import (
+	"context"
+
 	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/observability"
+	"golang_boilerplate_module/internal/shared/infra/telemetry"
 
 	"go.opentelemetry.io/contrib/bridges/otelzap"
 	otellog "go.opentelemetry.io/otel/log/global"
@@ -72,6 +76,15 @@ func (z *ZapLoggerProvider) Debug(msg string, fields ...any) {
 
 func (z *ZapLoggerProvider) With(args ...any) providers.LoggerProvider {
 	return &ZapLoggerProvider{logger: z.logger.With(args...)}
+}
+
+// WithContext adds the trace, span and request ids carried by ctx.
+func (z *ZapLoggerProvider) WithContext(ctx context.Context) providers.LoggerProvider {
+	logger := observability.LoggerWithTrace(ctx, z)
+	if reqID, ok := ctx.Value(telemetry.RequestIDContextKey).(string); ok && reqID != "" {
+		logger = logger.With("requestId", reqID)
+	}
+	return logger
 }
 
 func (z *ZapLoggerProvider) Sync() error {

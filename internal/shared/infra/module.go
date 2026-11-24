@@ -19,6 +19,7 @@ var Module = fx.Module("shared",
 	fx.Provide(
 		persistence.NewDB,
 		persistence.NewRedisClient,
+		persistence.NewGormTxManager,
 		fx.Annotate(
 			zaplogger.NewZapLoggerProvider,
 			fx.As(new(providers.LoggerProvider)),

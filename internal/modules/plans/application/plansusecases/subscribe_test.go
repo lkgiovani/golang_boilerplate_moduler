@@ -117,12 +117,13 @@ func (s *stubUserRepo) UpdateGatewayCustomer(_ context.Context, _ int64, gateway
 // logProvider is a no-op providers.LoggerProvider for tests.
 type logProvider struct{}
 
-func (logProvider) Info(string, ...any)                  {}
-func (logProvider) Warn(string, ...any)                  {}
-func (logProvider) Error(string, ...any)                 {}
-func (logProvider) Debug(string, ...any)                 {}
-func (logProvider) With(...any) providers.LoggerProvider { return logProvider{} }
-func (logProvider) Sync() error                          { return nil }
+func (logProvider) Info(string, ...any)                                  {}
+func (logProvider) Warn(string, ...any)                                  {}
+func (logProvider) Error(string, ...any)                                 {}
+func (logProvider) Debug(string, ...any)                                 {}
+func (logProvider) With(...any) providers.LoggerProvider                 { return logProvider{} }
+func (logProvider) WithContext(context.Context) providers.LoggerProvider { return logProvider{} }
+func (logProvider) Sync() error                                          { return nil }
 
 // --- tests ------------------------------------------------------------------
 
