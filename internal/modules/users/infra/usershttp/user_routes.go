@@ -8,8 +8,11 @@ import (
 
 func RegisterRoutes(app *fiber.App, controller *UserController, mw httpauth.Authenticator) {
 	api := app.Group("/api")
-	api.Post("/users", controller.Create)
+	// The authenticated user manages their own profile.
 	api.Get("/users/me", mw.Required(), controller.GetMe)
 	api.Put("/users/me", mw.Required(), controller.UpdateMe)
-	api.Get("/users/:id", controller.GetByID)
+
+	// Creating accounts directly and looking up other users are administrative.
+	api.Post("/users", mw.Required(), httpauth.RequireAdmin(), controller.Create)
+	api.Get("/users/:id", mw.Required(), httpauth.RequireAdmin(), controller.GetByID)
 }
