@@ -6,6 +6,7 @@ import (
 	"golang_boilerplate_module/internal/modules/users/application/usersusecases"
 	"golang_boilerplate_module/internal/modules/users/usersdomain"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 	"golang_boilerplate_module/internal/shared/infra/http/middleware"
 	"golang_boilerplate_module/internal/shared/infra/observability"
 
@@ -51,8 +52,9 @@ func (ctrl *UserController) GetMe(c *fiber.Ctx) error {
 	ctx, span := tracer.Start(c.UserContext(), "UserController.GetMe")
 	defer span.End()
 
-	userID, ok := c.Locals("userID").(int64)
-	if !ok || userID == 0 {
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
+	if !ok {
 		domainErr := usersdomain.MissingUserIdentity()
 		observability.RecordError(span, domainErr)
 		return domainErr
@@ -74,8 +76,9 @@ func (ctrl *UserController) UpdateMe(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "UserController.UpdateMe")
 
-	userID, ok := c.Locals("userID").(int64)
-	if !ok || userID == 0 {
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
+	if !ok {
 		domainErr := usersdomain.MissingUserIdentity()
 		observability.RecordError(span, domainErr)
 		return domainErr

@@ -4,6 +4,7 @@ import (
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -33,7 +34,8 @@ func NewFeatureGateMiddleware(
 // whose subscription plan does not include the specified feature key.
 func (m *FeatureGateMiddleware) RequireFeature(feature string) fiber.Handler {
 	return func(c *fiber.Ctx) error {
-		userID, ok := c.Locals("userID").(int64)
+		principal, ok := httpauth.PrincipalFrom(c)
+		userID := principal.UserID
 		if !ok {
 			return plansdomain.AuthRequired()
 		}

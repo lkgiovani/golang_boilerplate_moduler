@@ -6,6 +6,7 @@ import (
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -17,6 +18,8 @@ type AuthMiddleware struct {
 	cacheProvider providers.CacheProvider
 	logger        providers.LoggerProvider
 }
+
+var _ httpauth.Authenticator = (*AuthMiddleware)(nil)
 
 // NewAuthMiddleware creates a new AuthMiddleware with all required dependencies.
 func NewAuthMiddleware(
@@ -56,11 +59,13 @@ func (m *AuthMiddleware) Required() fiber.Handler {
 			return authdomain.TokenRevoked()
 		}
 
-		// Set user claims in Locals for downstream handlers
-		c.Locals("userID", claims.UserID)
-		c.Locals("userEmail", claims.Email)
-		c.Locals("userAdmin", claims.Admin)
-		c.Locals("tokenID", claims.TokenID)
+		// Attach the authenticated principal for downstream handlers
+		httpauth.SetPrincipal(c, httpauth.Principal{
+			UserID:  claims.UserID,
+			Email:   claims.Email,
+			Admin:   claims.Admin,
+			TokenID: claims.TokenID,
+		})
 
 		return c.Next()
 	}
@@ -85,10 +90,12 @@ func (m *AuthMiddleware) Optional() fiber.Handler {
 			return c.Next()
 		}
 
-		c.Locals("userID", claims.UserID)
-		c.Locals("userEmail", claims.Email)
-		c.Locals("userAdmin", claims.Admin)
-		c.Locals("tokenID", claims.TokenID)
+		httpauth.SetPrincipal(c, httpauth.Principal{
+			UserID:  claims.UserID,
+			Email:   claims.Email,
+			Admin:   claims.Admin,
+			TokenID: claims.TokenID,
+		})
 
 		return c.Next()
 	}

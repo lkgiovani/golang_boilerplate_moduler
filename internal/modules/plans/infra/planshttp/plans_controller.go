@@ -6,6 +6,7 @@ import (
 	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 	"golang_boilerplate_module/internal/shared/infra/http/middleware"
 	"golang_boilerplate_module/internal/shared/infra/observability"
 
@@ -196,11 +197,12 @@ func (ctrl *PlansController) Subscribe(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.Subscribe")
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
-	userEmail, _ := c.Locals("userEmail").(string)
+	userEmail := principal.Email
 
 	var body subscribeRequest
 	if err := c.BodyParser(&body); err != nil {
@@ -232,7 +234,8 @@ func (ctrl *PlansController) GetSubscription(c *fiber.Ctx) error {
 	ctx, span := tracer.Start(c.UserContext(), "PlansController.GetSubscription")
 	defer span.End()
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
@@ -251,7 +254,8 @@ func (ctrl *PlansController) CancelSubscription(c *fiber.Ctx) error {
 	ctx, span := tracer.Start(c.UserContext(), "PlansController.CancelSubscription")
 	defer span.End()
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
@@ -275,7 +279,8 @@ func (ctrl *PlansController) UpdatePaymentMethod(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.UpdatePaymentMethod")
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
@@ -358,7 +363,8 @@ func (ctrl *PlansController) CreateBillingPortal(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "PlansController.CreateBillingPortal")
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}
@@ -390,7 +396,8 @@ func (ctrl *PlansController) GetSubscriptionStatus(c *fiber.Ctx) error {
 	ctx, span := tracer.Start(c.UserContext(), "PlansController.GetSubscriptionStatus")
 	defer span.End()
 
-	userID, ok := c.Locals("userID").(int64)
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
 	if !ok {
 		return plansdomain.AuthRequired()
 	}

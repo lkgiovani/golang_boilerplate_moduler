@@ -7,6 +7,7 @@ import (
 	"golang_boilerplate_module/internal/modules/auth/application/authusecases"
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 	"golang_boilerplate_module/internal/shared/infra/http/middleware"
 	"golang_boilerplate_module/internal/shared/infra/observability"
 
@@ -235,16 +236,17 @@ func (ctrl *AuthController) Logout(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "AuthController.Logout")
 
-	userID, ok := c.Locals("userID").(int64)
-	if !ok || userID == 0 {
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
+	if !ok {
 		domainErr := authdomain.MissingUserIdentity()
 		log.Warn("userID not found in Locals")
 		observability.RecordError(span, domainErr)
 		return domainErr
 	}
 
-	tokenID, ok := c.Locals("tokenID").(string)
-	if !ok || tokenID == "" {
+	tokenID := principal.TokenID
+	if tokenID == "" {
 		domainErr := authdomain.MissingTokenIdentity()
 		log.Warn("tokenID not found in Locals")
 		observability.RecordError(span, domainErr)
@@ -424,8 +426,9 @@ func (ctrl *AuthController) ChangePassword(c *fiber.Ctx) error {
 
 	log := middleware.LoggerFromLocals(c, ctrl.logger).With("handler", "AuthController.ChangePassword")
 
-	userID, ok := c.Locals("userID").(int64)
-	if !ok || userID == 0 {
+	principal, ok := httpauth.PrincipalFrom(c)
+	userID := principal.UserID
+	if !ok {
 		domainErr := authdomain.MissingUserIdentity()
 		observability.RecordError(span, domainErr)
 		return domainErr

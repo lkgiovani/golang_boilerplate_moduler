@@ -5,6 +5,7 @@ import (
 	"golang_boilerplate_module/internal/modules/auth/infra/authhttp"
 	"golang_boilerplate_module/internal/modules/auth/infra/authpersistence"
 	"golang_boilerplate_module/internal/modules/auth/infra/authproviders"
+	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
 
 	"go.uber.org/fx"
 )
@@ -24,7 +25,7 @@ var Module = fx.Module("auth",
 		authusecases.NewResetPasswordUseCase,
 		authusecases.NewChangePasswordUseCase,
 		authhttp.NewAuthController,
-		authhttp.NewAuthMiddleware,
+		fx.Annotate(authhttp.NewAuthMiddleware, fx.As(fx.Self()), fx.As(new(httpauth.Authenticator))),
 	),
 	fx.Invoke(authhttp.RegisterRoutes),
 )
