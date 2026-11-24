@@ -8,7 +8,7 @@ import (
 
 	"golang_boilerplate_module/internal/shared/domain/errs"
 
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -46,24 +46,24 @@ func TestFromGORM_DuplicatedKey(t *testing.T) {
 }
 
 func TestFromGORM_PqUniqueViolation(t *testing.T) {
-	pqErr := &pq.Error{Code: "23505"}
-	e := FromGORM(pqErr, "User")
+	pgErr := &pgconn.PgError{Code: "23505"}
+	e := FromGORM(pgErr, "User")
 	if e.Code != errs.EDUPLICATION {
 		t.Fatalf("Code = %q, want %q", e.Code, errs.EDUPLICATION)
 	}
 }
 
 func TestFromGORM_PqForeignKeyViolation(t *testing.T) {
-	pqErr := &pq.Error{Code: "23503"}
-	e := FromGORM(pqErr, "User")
+	pgErr := &pgconn.PgError{Code: "23503"}
+	e := FromGORM(pgErr, "User")
 	if e.Code != errs.EPRECONDITION {
 		t.Fatalf("Code = %q, want %q", e.Code, errs.EPRECONDITION)
 	}
 }
 
 func TestFromGORM_PqCheckViolation(t *testing.T) {
-	pqErr := &pq.Error{Code: "23514"}
-	e := FromGORM(pqErr, "User")
+	pgErr := &pgconn.PgError{Code: "23514"}
+	e := FromGORM(pgErr, "User")
 	if e.Code != errs.EINVALID {
 		t.Fatalf("Code = %q, want %q", e.Code, errs.EINVALID)
 	}
@@ -98,7 +98,7 @@ func TestFromGORM_Unknown(t *testing.T) {
 }
 
 func TestFromGORM_WrappedUnique(t *testing.T) {
-	wrapped := fmt.Errorf("ctx: %w", &pq.Error{Code: "23505"})
+	wrapped := fmt.Errorf("ctx: %w", &pgconn.PgError{Code: "23505"})
 	e := FromGORM(wrapped, "User")
 	if e.Code != errs.EDUPLICATION {
 		t.Fatalf("Code = %q, want %q", e.Code, errs.EDUPLICATION)

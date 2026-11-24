@@ -6,7 +6,7 @@ import (
 
 	"golang_boilerplate_module/internal/shared/domain/errs"
 
-	"github.com/lib/pq"
+	"github.com/jackc/pgx/v5/pgconn"
 	"gorm.io/gorm"
 )
 
@@ -18,7 +18,7 @@ const (
 	pgCheckViolation      = "23514"
 )
 
-// FromGORM maps a GORM/pq/context error to an *errs.Error with the
+// FromGORM maps a GORM/pgx/context error to an *errs.Error with the
 // appropriate Code, wrapping the original cause so errors.Is still
 // works on gorm.ErrRecordNotFound, gorm.ErrDuplicatedKey, etc.
 //
@@ -42,10 +42,11 @@ func FromGORM(err error, entityName string) *errs.Error {
 		return errs.Wrap(errs.EDUPLICATION, err, "%s already exists", entityName)
 	}
 
-	// Postgres-specific SQLSTATE detection via lib/pq.
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) {
-		switch string(pqErr.Code) {
+	// Postgres SQLSTATE detection. GORM's postgres driver runs on pgx, so the
+	// driver error is *pgconn.PgError.
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
 		case pgUniqueViolation:
 			return errs.Wrap(errs.EDUPLICATION, err, "%s already exists", entityName)
 		case pgForeignKeyViolation:
