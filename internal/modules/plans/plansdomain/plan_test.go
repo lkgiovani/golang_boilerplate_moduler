@@ -117,7 +117,7 @@ func TestPlan_HasFeature(t *testing.T) {
 }
 
 func TestSubscription_Lifecycle(t *testing.T) {
-	sub := plansdomain.StartCheckout(1, 2, "stripe", "cus_1")
+	sub := plansdomain.StartCheckout(1, 2, "stripe", "cus_1", "")
 	if sub.Status() != plansdomain.StatusIncomplete || sub.Status().GrantsAccess() {
 		t.Fatalf("a checkout in progress grants nothing: %s", sub.Status())
 	}
@@ -149,7 +149,7 @@ func TestSubscription_Lifecycle(t *testing.T) {
 }
 
 func TestSubscription_SyncFromGateway(t *testing.T) {
-	sub := plansdomain.StartCheckout(1, 2, "stripe", "cus_1")
+	sub := plansdomain.StartCheckout(1, 2, "stripe", "cus_1", "")
 	sub.Activate("sub_1")
 
 	if err := sub.SyncFromGateway("", true); err != nil {

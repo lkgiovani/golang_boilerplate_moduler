@@ -15,6 +15,8 @@ type SubscriptionRepository interface {
 	// GetActiveByUserID returns the subscription that currently grants the user access.
 	GetActiveByUserID(ctx context.Context, userID int64) (*plansdomain.Subscription, error)
 	GetByGatewaySubscriptionID(ctx context.Context, gatewayName, gatewaySubscriptionID string) (*plansdomain.Subscription, error)
+	// GetByCheckoutSessionID returns the subscription a checkout session created.
+	GetByCheckoutSessionID(ctx context.Context, gatewayName, checkoutSessionID string) (*plansdomain.Subscription, error)
 	// GetOpenByGatewayCustomerID returns the customer's subscription that is
 	// still alive at the gateway (including a checkout in progress).
 	GetOpenByGatewayCustomerID(ctx context.Context, gatewayName, gatewayCustomerID string) (*plansdomain.Subscription, error)

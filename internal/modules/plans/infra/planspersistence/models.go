@@ -62,20 +62,21 @@ func planToDomain(m *planModel) *plansdomain.Plan {
 }
 
 type subscriptionModel struct {
-	ID                    int64 `gorm:"primaryKey;autoIncrement"`
-	UserID                int64
-	PlanID                int64
-	Status                string
-	GatewaySubscriptionID *string
-	GatewayCustomerID     *string
-	GatewayName           string
-	CurrentPeriodStart    *time.Time
-	CurrentPeriodEnd      *time.Time
-	CancelAtPeriodEnd     bool
-	CanceledAt            *time.Time
-	TrialEnd              *time.Time
-	CreatedAt             time.Time
-	UpdatedAt             sql.NullTime
+	ID                       int64 `gorm:"primaryKey;autoIncrement"`
+	UserID                   int64
+	PlanID                   int64
+	Status                   string
+	GatewaySubscriptionID    *string
+	GatewayCustomerID        *string
+	GatewayCheckoutSessionID *string
+	GatewayName              string
+	CurrentPeriodStart       *time.Time
+	CurrentPeriodEnd         *time.Time
+	CancelAtPeriodEnd        bool
+	CanceledAt               *time.Time
+	TrialEnd                 *time.Time
+	CreatedAt                time.Time
+	UpdatedAt                sql.NullTime
 }
 
 func (subscriptionModel) TableName() string { return "subscriptions" }
@@ -85,7 +86,8 @@ func subscriptionToModel(sub *plansdomain.Subscription) *subscriptionModel {
 	return &subscriptionModel{
 		ID: s.ID, UserID: s.UserID, PlanID: s.PlanID, Status: string(s.Status),
 		GatewaySubscriptionID: s.GatewaySubscriptionID, GatewayCustomerID: s.GatewayCustomerID,
-		GatewayName: s.GatewayName, CurrentPeriodStart: s.CurrentPeriodStart, CurrentPeriodEnd: s.CurrentPeriodEnd,
+		GatewayCheckoutSessionID: s.CheckoutSessionID,
+		GatewayName:              s.GatewayName, CurrentPeriodStart: s.CurrentPeriodStart, CurrentPeriodEnd: s.CurrentPeriodEnd,
 		CancelAtPeriodEnd: s.CancelAtPeriodEnd, CanceledAt: s.CanceledAt, TrialEnd: s.TrialEnd,
 		CreatedAt: s.CreatedAt, UpdatedAt: ptrToNullTime(s.UpdatedAt),
 	}
@@ -95,7 +97,8 @@ func subscriptionToDomain(m *subscriptionModel) *plansdomain.Subscription {
 	return plansdomain.RestoreSubscription(plansdomain.SubscriptionSnapshot{
 		ID: m.ID, UserID: m.UserID, PlanID: m.PlanID, Status: plansdomain.SubscriptionStatus(m.Status),
 		GatewaySubscriptionID: m.GatewaySubscriptionID, GatewayCustomerID: m.GatewayCustomerID,
-		GatewayName: m.GatewayName, CurrentPeriodStart: m.CurrentPeriodStart, CurrentPeriodEnd: m.CurrentPeriodEnd,
+		CheckoutSessionID: m.GatewayCheckoutSessionID,
+		GatewayName:       m.GatewayName, CurrentPeriodStart: m.CurrentPeriodStart, CurrentPeriodEnd: m.CurrentPeriodEnd,
 		CancelAtPeriodEnd: m.CancelAtPeriodEnd, CanceledAt: m.CanceledAt, TrialEnd: m.TrialEnd,
 		CreatedAt: m.CreatedAt, UpdatedAt: nullTimeToPtr(m.UpdatedAt),
 	})

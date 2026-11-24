@@ -74,6 +74,12 @@ func (f *fakeSubscriptions) GetByGatewaySubscriptionID(_ context.Context, gatewa
 	})
 }
 
+func (f *fakeSubscriptions) GetByCheckoutSessionID(_ context.Context, gateway, session string) (*plansdomain.Subscription, error) {
+	return f.find(func(s plansdomain.SubscriptionSnapshot) bool {
+		return s.GatewayName == gateway && s.CheckoutSessionID != nil && *s.CheckoutSessionID == session
+	})
+}
+
 func (f *fakeSubscriptions) GetOpenByGatewayCustomerID(_ context.Context, gateway, ref string) (*plansdomain.Subscription, error) {
 	return f.find(func(s plansdomain.SubscriptionSnapshot) bool {
 		return s.GatewayName == gateway && s.GatewayCustomerID != nil && *s.GatewayCustomerID == ref && s.Status != plansdomain.StatusCanceled && s.Status != plansdomain.StatusExpired

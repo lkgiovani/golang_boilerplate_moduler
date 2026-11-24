@@ -51,6 +51,7 @@ type Subscription struct {
 	status                SubscriptionStatus
 	gatewaySubscriptionID *string
 	gatewayCustomerID     *string
+	checkoutSessionID     *string
 	gatewayName           string
 	currentPeriodStart    *time.Time
 	currentPeriodEnd      *time.Time
@@ -69,6 +70,7 @@ type SubscriptionSnapshot struct {
 	Status                SubscriptionStatus
 	GatewaySubscriptionID *string
 	GatewayCustomerID     *string
+	CheckoutSessionID     *string
 	GatewayName           string
 	CurrentPeriodStart    *time.Time
 	CurrentPeriodEnd      *time.Time
@@ -79,16 +81,21 @@ type SubscriptionSnapshot struct {
 	UpdatedAt             *time.Time
 }
 
-// StartCheckout creates the subscription that waits for the gateway checkout
-// to complete.
-func StartCheckout(userID, planID int64, gatewayName, gatewayCustomerID string) *Subscription {
-	return &Subscription{
+// StartCheckout creates the subscription that waits for a gateway checkout
+// session to complete. The session id is what later identifies which pending
+// subscription was paid.
+func StartCheckout(userID, planID int64, gatewayName, gatewayCustomerID, checkoutSessionID string) *Subscription {
+	sub := &Subscription{
 		userID:            userID,
 		planID:            planID,
 		status:            StatusIncomplete,
 		gatewayCustomerID: &gatewayCustomerID,
 		gatewayName:       gatewayName,
 	}
+	if checkoutSessionID != "" {
+		sub.checkoutSessionID = &checkoutSessionID
+	}
+	return sub
 }
 
 // RestoreSubscription rebuilds a subscription from storage. For repositories only.
@@ -96,7 +103,8 @@ func RestoreSubscription(s SubscriptionSnapshot) *Subscription {
 	return &Subscription{
 		id: s.ID, userID: s.UserID, planID: s.PlanID, status: s.Status,
 		gatewaySubscriptionID: s.GatewaySubscriptionID, gatewayCustomerID: s.GatewayCustomerID,
-		gatewayName: s.GatewayName, currentPeriodStart: s.CurrentPeriodStart, currentPeriodEnd: s.CurrentPeriodEnd,
+		checkoutSessionID: s.CheckoutSessionID,
+		gatewayName:       s.GatewayName, currentPeriodStart: s.CurrentPeriodStart, currentPeriodEnd: s.CurrentPeriodEnd,
 		cancelAtPeriodEnd: s.CancelAtPeriodEnd, canceledAt: s.CanceledAt, trialEnd: s.TrialEnd,
 		createdAt: s.CreatedAt, updatedAt: s.UpdatedAt,
 	}
@@ -107,7 +115,8 @@ func (s *Subscription) Snapshot() SubscriptionSnapshot {
 	return SubscriptionSnapshot{
 		ID: s.id, UserID: s.userID, PlanID: s.planID, Status: s.status,
 		GatewaySubscriptionID: s.gatewaySubscriptionID, GatewayCustomerID: s.gatewayCustomerID,
-		GatewayName: s.gatewayName, CurrentPeriodStart: s.currentPeriodStart, CurrentPeriodEnd: s.currentPeriodEnd,
+		CheckoutSessionID: s.checkoutSessionID,
+		GatewayName:       s.gatewayName, CurrentPeriodStart: s.currentPeriodStart, CurrentPeriodEnd: s.currentPeriodEnd,
 		CancelAtPeriodEnd: s.cancelAtPeriodEnd, CanceledAt: s.canceledAt, TrialEnd: s.trialEnd,
 		CreatedAt: s.createdAt, UpdatedAt: s.updatedAt,
 	}

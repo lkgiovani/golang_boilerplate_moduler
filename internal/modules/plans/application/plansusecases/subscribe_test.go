@@ -57,7 +57,7 @@ func TestSubscribe_CreatesCustomerOnceAndReusesIt(t *testing.T) {
 
 func TestSubscribe_RejectsUserAlreadyEntitled(t *testing.T) {
 	subs := &fakeSubscriptions{}
-	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1", "")
 	active.Activate("sub_1")
 	subs.seed(active)
 

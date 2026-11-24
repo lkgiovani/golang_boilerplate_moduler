@@ -18,6 +18,8 @@ type Gateway struct {
 	LastCustomerInput        *plansprovider.CreateCustomerInput
 	LastCheckoutInput        *plansprovider.CreateCheckoutInput
 	LastCancelSubID          string
+	// NextCheckoutSessionID overrides the session id of the next checkout.
+	NextCheckoutSessionID string
 
 	// ParseEvent
 	ParseEventCalled bool
@@ -78,8 +80,12 @@ func (m *Gateway) CreateCustomer(_ context.Context, input plansprovider.CreateCu
 func (m *Gateway) CreateCheckoutSession(_ context.Context, input plansprovider.CreateCheckoutInput) (*plansprovider.CheckoutResult, error) {
 	m.CreateCheckoutCalled = true
 	m.LastCheckoutInput = &input
+	sessionID := "cs_mock_session_123"
+	if m.NextCheckoutSessionID != "" {
+		sessionID, m.NextCheckoutSessionID = m.NextCheckoutSessionID, ""
+	}
 	return &plansprovider.CheckoutResult{
-		SessionID:  "cs_mock_session_123",
+		SessionID:  sessionID,
 		SessionURL: "https://checkout.stripe.com/mock/session",
 	}, nil
 }

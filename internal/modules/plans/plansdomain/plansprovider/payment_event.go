@@ -27,6 +27,8 @@ type PaymentEvent struct {
 	GatewayEventID         string
 	GatewayCustomerRef     string
 	GatewaySubscriptionRef string
+	// GatewayCheckoutSessionRef identifies the checkout session an event is about.
+	GatewayCheckoutSessionRef string
 	// Status is the subscription status in local terms; empty when the
 	// gateway reported none or one with no local meaning.
 	Status             plansdomain.SubscriptionStatus

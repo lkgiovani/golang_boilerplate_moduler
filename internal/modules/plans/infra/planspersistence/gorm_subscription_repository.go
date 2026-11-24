@@ -61,6 +61,11 @@ func (r *GORMSubscriptionRepository) GetByGatewaySubscriptionID(ctx context.Cont
 		"gateway_name = ? AND gateway_subscription_id = ?", gatewayName, gatewaySubscriptionID)
 }
 
+func (r *GORMSubscriptionRepository) GetByCheckoutSessionID(ctx context.Context, gatewayName, checkoutSessionID string) (*plansdomain.Subscription, error) {
+	return r.first(ctx, "plans.SubscriptionRepository.GetByCheckoutSessionID", plansdomain.SubscriptionNotFound(),
+		"gateway_name = ? AND gateway_checkout_session_id = ?", gatewayName, checkoutSessionID)
+}
+
 func (r *GORMSubscriptionRepository) GetOpenByGatewayCustomerID(ctx context.Context, gatewayName, gatewayCustomerID string) (*plansdomain.Subscription, error) {
 	return r.first(ctx, "plans.SubscriptionRepository.GetOpenByGatewayCustomerID", plansdomain.SubscriptionNotFound(),
 		"gateway_name = ? AND gateway_customer_id = ? AND status IN ?", gatewayName, gatewayCustomerID, statusStrings(plansdomain.OpenStatuses()))

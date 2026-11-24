@@ -79,7 +79,7 @@ func (uc *SubscribeUseCase) Execute(ctx context.Context, input SubscribeInput) (
 		return SubscribeOutput{}, failed(plansdomain.FailedToCreateCheckout(), err)
 	}
 
-	pending := plansdomain.StartCheckout(input.UserID, plan.ID(), uc.gateway.Name(), customerID)
+	pending := plansdomain.StartCheckout(input.UserID, plan.ID(), uc.gateway.Name(), customerID, session.SessionID)
 	if _, err := uc.subscriptions.Add(ctx, pending); err != nil {
 		return SubscribeOutput{}, failed(plansdomain.FailedToCreateSubscription(), err)
 	}

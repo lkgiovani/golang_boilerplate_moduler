@@ -18,7 +18,7 @@ func webhook(subs *fakeSubscriptions, events *fakeEvents, evt *plansprovider.Pay
 }
 
 func pendingSubscription(subs *fakeSubscriptions) {
-	subs.seed(plansdomain.StartCheckout(7, 1, "stripe", "cus_1"))
+	subs.seed(plansdomain.StartCheckout(7, 1, "stripe", "cus_1", ""))
 }
 
 func TestHandleWebhook_CheckoutCompletedActivates(t *testing.T) {
@@ -42,7 +42,7 @@ func TestHandleWebhook_CheckoutCompletedActivates(t *testing.T) {
 
 func TestHandleWebhook_DuplicateDeliveryIsAppliedOnce(t *testing.T) {
 	subs, events := &fakeSubscriptions{}, &fakeEvents{}
-	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1", "")
 	active.Activate("sub_1")
 	subs.seed(active)
 
@@ -90,7 +90,7 @@ func TestHandleWebhook_FailureIsRetried(t *testing.T) {
 
 func TestHandleWebhook_SubscriptionUpdatedSyncsStatus(t *testing.T) {
 	subs, events := &fakeSubscriptions{}, &fakeEvents{}
-	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1")
+	active := plansdomain.StartCheckout(7, 1, "stripe", "cus_1", "")
 	active.Activate("sub_1")
 	subs.seed(active)
 

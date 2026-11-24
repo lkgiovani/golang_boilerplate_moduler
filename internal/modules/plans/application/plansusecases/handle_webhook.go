@@ -75,7 +75,7 @@ func (uc *HandleWebhookUseCase) Execute(ctx context.Context, input HandleWebhook
 func (uc *HandleWebhookUseCase) apply(ctx context.Context, gatewayName string, evt *plansprovider.PaymentEvent) error {
 	switch evt.Type {
 	case plansprovider.PaymentEventCheckoutCompleted:
-		return uc.onSubscription(ctx, uc.byCustomer(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, uc.byCheckout(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			sub.Activate(evt.GatewaySubscriptionRef)
 			return nil
 		})
@@ -106,6 +106,23 @@ func (uc *HandleWebhookUseCase) apply(ctx context.Context, gatewayName string, e
 }
 
 type subscriptionLookup func(ctx context.Context) (*plansdomain.Subscription, error)
+
+// byCheckout finds the subscription a completed checkout paid for: by the
+// checkout session when the gateway reports it, otherwise (or for
+// subscriptions created before sessions were tracked) by the customer.
+func (uc *HandleWebhookUseCase) byCheckout(gatewayName string, evt *plansprovider.PaymentEvent) subscriptionLookup {
+	byCustomer := uc.byCustomer(gatewayName, evt)
+	if evt.GatewayCheckoutSessionRef == "" {
+		return byCustomer
+	}
+	return func(ctx context.Context) (*plansdomain.Subscription, error) {
+		sub, err := uc.subscriptions.GetByCheckoutSessionID(ctx, gatewayName, evt.GatewayCheckoutSessionRef)
+		if errs.IsNotFound(err) && byCustomer != nil {
+			return byCustomer(ctx)
+		}
+		return sub, err
+	}
+}
 
 func (uc *HandleWebhookUseCase) byCustomer(gatewayName string, evt *plansprovider.PaymentEvent) subscriptionLookup {
 	if evt.GatewayCustomerRef == "" {

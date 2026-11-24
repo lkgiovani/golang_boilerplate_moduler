@@ -27,6 +27,7 @@ func mapEvent(raw []byte, evt stripelib.Event) (*plansprovider.PaymentEvent, err
 	switch string(evt.Type) {
 	case "checkout.session.completed":
 		pe.Type = plansprovider.PaymentEventCheckoutCompleted
+		pe.GatewayCheckoutSessionRef, _ = obj["id"].(string)
 		pe.GatewayCustomerRef, _ = obj["customer"].(string)
 		pe.GatewaySubscriptionRef, _ = obj["subscription"].(string)
 
