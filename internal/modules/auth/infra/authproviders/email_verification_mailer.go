@@ -2,7 +2,7 @@ package authproviders
 
 import (
 	"context"
-	"fmt"
+	"net/url"
 
 	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authprovider"
@@ -11,14 +11,19 @@ import (
 
 // EmailVerificationMailer implements authprovider.VerificationMailer: it
 // builds the links and picks the templates, then hands off to the shared
-// email provider.
+// email provider. Links point at FRONTEND_URL (APP_BASE_URL by default),
+// never at the Host of the request.
 type EmailVerificationMailer struct {
 	email   providers.EmailProvider
 	baseURL string
 }
 
 func NewEmailVerificationMailer(email providers.EmailProvider, cfg *config.Config) authprovider.VerificationMailer {
-	return &EmailVerificationMailer{email: email, baseURL: cfg.App.BaseURL}
+	return &EmailVerificationMailer{email: email, baseURL: cfg.App.FrontendURL}
+}
+
+func (m *EmailVerificationMailer) link(path, token string) string {
+	return m.baseURL + path + "?token=" + url.QueryEscape(token)
 }
 
 func (m *EmailVerificationMailer) SendEmailConfirmation(ctx context.Context, to authprovider.Recipient, token string) error {
@@ -28,7 +33,7 @@ func (m *EmailVerificationMailer) SendEmailConfirmation(ctx context.Context, to 
 		TemplateName: "confirmation",
 		Data: map[string]any{
 			"Name":       to.Name,
-			"ConfirmURL": fmt.Sprintf("%s/auth/confirm-email?token=%s", m.baseURL, token),
+			"ConfirmURL": m.link("/auth/confirm-email", token),
 		},
 	})
 }
@@ -40,7 +45,7 @@ func (m *EmailVerificationMailer) SendPasswordReset(ctx context.Context, to auth
 		TemplateName: "reset_password",
 		Data: map[string]any{
 			"Name":     to.Name,
-			"ResetURL": fmt.Sprintf("%s/auth/reset-password?token=%s", m.baseURL, token),
+			"ResetURL": m.link("/auth/reset-password", token),
 		},
 	})
 }

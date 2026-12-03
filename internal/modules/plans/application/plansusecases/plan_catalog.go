@@ -8,6 +8,7 @@ import (
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansprovider"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain/plansrepo"
 	"golang_boilerplate_module/internal/shared/application/usecase"
+	"golang_boilerplate_module/internal/shared/domain/providers"
 )
 
 // CreatePlanInput holds the data required to create a new plan.
@@ -64,23 +65,31 @@ type UpdatePlanInput struct {
 }
 
 // UpdatePlanUseCase changes a plan under the same rules as its creation.
+// The row is locked while it changes: Save writes every column, so two
+// concurrent edits (or an edit and a deletion) would otherwise undo each
+// other, e.g. put a deleted plan back on sale.
 type UpdatePlanUseCase struct {
 	plans plansrepo.PlanRepository
+	tx    providers.TxManager
 }
 
-func NewUpdatePlanUseCase(plans plansrepo.PlanRepository) usecase.UseCase[UpdatePlanInput, PlanOutput] {
-	return &UpdatePlanUseCase{plans: plans}
+func NewUpdatePlanUseCase(plans plansrepo.PlanRepository, tx providers.TxManager) usecase.UseCase[UpdatePlanInput, PlanOutput] {
+	return &UpdatePlanUseCase{plans: plans, tx: tx}
 }
 
 func (uc *UpdatePlanUseCase) Execute(ctx context.Context, input UpdatePlanInput) (PlanOutput, error) {
-	plan, err := uc.plans.GetByID(ctx, input.PlanID)
-	if err != nil {
-		return PlanOutput{}, err
-	}
-	if err := plan.Apply(input.Changes); err != nil {
-		return PlanOutput{}, err
-	}
-	saved, err := uc.plans.Save(ctx, plan)
+	var saved *plansdomain.Plan
+	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		plan, err := uc.plans.LockByID(ctx, input.PlanID)
+		if err != nil {
+			return err
+		}
+		if err := plan.Apply(input.Changes); err != nil {
+			return err
+		}
+		saved, err = uc.plans.Save(ctx, plan)
+		return err
+	})
 	if err != nil {
 		return PlanOutput{}, err
 	}
@@ -92,22 +101,26 @@ type DeletePlanInput struct {
 	PlanID int64
 }
 
-// DeletePlanUseCase deactivates a plan (soft delete).
+// DeletePlanUseCase deactivates a plan (soft delete), under a row lock.
 type DeletePlanUseCase struct {
 	plans plansrepo.PlanRepository
+	tx    providers.TxManager
 }
 
-func NewDeletePlanUseCase(plans plansrepo.PlanRepository) usecase.UseCase[DeletePlanInput, usecase.None] {
-	return &DeletePlanUseCase{plans: plans}
+func NewDeletePlanUseCase(plans plansrepo.PlanRepository, tx providers.TxManager) usecase.UseCase[DeletePlanInput, usecase.None] {
+	return &DeletePlanUseCase{plans: plans, tx: tx}
 }
 
 func (uc *DeletePlanUseCase) Execute(ctx context.Context, input DeletePlanInput) (usecase.None, error) {
-	plan, err := uc.plans.GetByID(ctx, input.PlanID)
-	if err != nil {
-		return usecase.None{}, err
-	}
-	plan.Deactivate()
-	_, err = uc.plans.Save(ctx, plan)
+	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		plan, err := uc.plans.LockByID(ctx, input.PlanID)
+		if err != nil {
+			return err
+		}
+		plan.Deactivate()
+		_, err = uc.plans.Save(ctx, plan)
+		return err
+	})
 	return usecase.None{}, err
 }
 
@@ -128,6 +141,10 @@ func NewGetPlanUseCase(plans plansrepo.PlanRepository) usecase.UseCase[GetPlanIn
 func (uc *GetPlanUseCase) Execute(ctx context.Context, input GetPlanInput) (PlanOutput, error) {
 	plan, err := uc.plans.GetBySlug(ctx, input.Slug)
 	if err != nil {
+		return PlanOutput{}, err
+	}
+	// The public catalog does not show plans taken off it.
+	if err := plan.EnsureAvailable(); err != nil {
 		return PlanOutput{}, err
 	}
 	return toPlanOutput(plan), nil

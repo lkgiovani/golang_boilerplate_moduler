@@ -23,12 +23,18 @@ coverage.txt
 logs/
 *.log
 
-# dotenv environment variable files
+# dotenv environment variable files: every variant except the example
 .env
-.env.development.local
-.env.test.local
-.env.production.local
-.env.local
+.env.*
+*.env
+!.env.example
+
+# keys and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
 
 # IntelliJ based IDEs
 .idea

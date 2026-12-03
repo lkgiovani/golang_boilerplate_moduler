@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -213,6 +214,14 @@ func TestPlanCRUD_DeletePlan(t *testing.T) {
 		if p["slug"] == "temp" {
 			t.Fatal("deleted plan should not appear in list")
 		}
+	}
+
+	// Nor by slug, nor for sale.
+	getReq, _ := http.NewRequest(http.MethodGet, "/api/plans/temp", nil)
+	getResp, _ := request(getReq)
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("a deleted plan must not be served by slug, got %d", getResp.StatusCode)
 	}
 }
 
@@ -429,6 +438,59 @@ func TestSubscription_Cancel(t *testing.T) {
 	}
 	if status != "canceled" {
 		t.Fatalf("expected status=canceled, got %s", status)
+	}
+}
+
+// If the gateway does not cancel, the customer keeps being charged: the
+// subscription must not look canceled.
+func TestSubscription_CancelGatewayFailureKeepsSubscription(t *testing.T) {
+	t.Cleanup(func() { truncatePlans(t); truncateUsers(t) })
+	resetMockGateway(t)
+
+	userToken, userID := createUserToken(t, "cancel-fail@example.com")
+	planID := seedPlan(t, "cancel-fail", "price_cf")
+	_ = seedActiveSubscription(t, userID, planID, "cus_cf", "sub_cf")
+	mockGateway.CancelSubscriptionErr = errors.New("gateway down")
+
+	req, _ := http.NewRequest(http.MethodPost, "/api/subscriptions/cancel", nil)
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	resp, err := request(req)
+	if err != nil {
+		t.Fatalf("cancel request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d", resp.StatusCode)
+	}
+
+	db := openDB(t)
+	var status string
+	if err := db.QueryRow("SELECT status FROM subscriptions WHERE user_id = $1", userID).Scan(&status); err != nil {
+		t.Fatalf("query status: %v", err)
+	}
+	if status != "active" {
+		t.Fatalf("expected status=active, got %s", status)
+	}
+}
+
+func TestSubscription_CheckoutRejectsForeignReturnURL(t *testing.T) {
+	t.Cleanup(func() { truncatePlans(t); truncateUsers(t) })
+	resetMockGateway(t)
+
+	userToken, _ := createUserToken(t, "foreign-return@example.com")
+	_ = seedPlan(t, "foreign", "price_foreign")
+
+	body := `{"plan_slug":"foreign","success_url":"https://evil.example.net/phish","cancel_url":"http://localhost/cancel"}`
+	req, _ := http.NewRequest(http.MethodPost, "/api/subscriptions/checkout", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+userToken)
+	resp, err := request(req)
+	if err != nil {
+		t.Fatalf("checkout: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || mockGateway.CreateCheckoutCalled {
+		t.Fatalf("expected 400 and no gateway session, got %d", resp.StatusCode)
 	}
 }
 

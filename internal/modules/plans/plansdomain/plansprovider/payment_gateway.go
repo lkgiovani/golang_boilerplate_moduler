@@ -4,6 +4,7 @@ package plansprovider
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
@@ -37,10 +38,19 @@ type UpdatePaymentMethodInput struct {
 
 // RefundInput requests a refund on a prior charge.
 type RefundInput struct {
-	ChargeID    string
+	ChargeID string
+	// CustomerID is the customer the charge must belong to. The gateway
+	// refuses (ErrChargeNotOwned) a charge of any other customer.
+	CustomerID  string
 	AmountCents *int64
 	Reason      string
+	// IdempotencyKey makes a retried request refund once.
+	IdempotencyKey string
 }
+
+// ErrChargeNotOwned is returned by RefundPayment when the charge does not
+// belong to RefundInput.CustomerID.
+var ErrChargeNotOwned = errors.New("charge does not belong to the customer")
 
 // RefundResult holds the outcome of a refund request.
 type RefundResult struct {

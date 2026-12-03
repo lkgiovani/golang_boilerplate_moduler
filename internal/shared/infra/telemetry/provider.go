@@ -22,6 +22,9 @@ import (
 
 type ShutdownFunc func(ctx context.Context) error
 
+// metricCardinalityLimit bounds the attribute sets kept per instrument.
+const metricCardinalityLimit = 2000
+
 func SetupOTel(cfg *config.Config) (ShutdownFunc, error) {
 	if cfg.Otel.Endpoint == "" {
 
@@ -41,9 +44,11 @@ func SetupOTel(cfg *config.Config) (ShutdownFunc, error) {
 		return nil, fmt.Errorf("failed to create OTEL resource: %w", err)
 	}
 
+	// The endpoint scheme selects the transport: https:// is TLS. A
+	// plaintext http:// endpoint is refused by the configuration unless
+	// OTEL_EXPORTER_OTLP_INSECURE=true, so nothing here forces insecure.
 	traceExporter, err := otlptracehttp.New(ctx,
 		otlptracehttp.WithEndpointURL(cfg.Otel.Endpoint),
-		otlptracehttp.WithInsecure(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create trace exporter: %w", err)
@@ -53,7 +58,7 @@ func SetupOTel(cfg *config.Config) (ShutdownFunc, error) {
 		sdktrace.WithResource(res),
 		sdktrace.WithSpanProcessor(SpanEnricher{}),
 		sdktrace.WithSpanProcessor(sdktrace.NewBatchSpanProcessor(traceExporter)),
-		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSampler(sdktrace.ParentBased(sdktrace.TraceIDRatioBased(cfg.Otel.TraceSampleRatio))),
 	)
 	otel.SetTracerProvider(tp)
 	otel.SetTextMapPropagator(propagation.NewCompositeTextMapPropagator(
@@ -63,7 +68,6 @@ func SetupOTel(cfg *config.Config) (ShutdownFunc, error) {
 
 	metricExporter, err := otlpmetrichttp.New(ctx,
 		otlpmetrichttp.WithEndpointURL(cfg.Otel.Endpoint),
-		otlpmetrichttp.WithInsecure(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create metric exporter: %w", err)
@@ -72,12 +76,15 @@ func SetupOTel(cfg *config.Config) (ShutdownFunc, error) {
 	mp := metric.NewMeterProvider(
 		metric.WithResource(res),
 		metric.WithReader(metric.NewPeriodicReader(metricExporter)),
+		// Caps the series per instrument: a label fed by client input
+		// cannot grow memory without bound. Extra series fold into an
+		// "otel.metric.overflow" series.
+		metric.WithCardinalityLimit(metricCardinalityLimit),
 	)
 	otel.SetMeterProvider(mp)
 
 	logExporter, err := otlploghttp.New(ctx,
 		otlploghttp.WithEndpointURL(cfg.Otel.Endpoint),
-		otlploghttp.WithInsecure(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create log exporter: %w", err)

@@ -116,7 +116,7 @@ func refreshTokens(t *testing.T, refreshToken string) authRefreshResponse {
 func TestAuth_Register_Success(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	result := registerUser(t, "Auth User", "auth-register@example.com", "password123")
+	result := registerUser(t, "Auth User", "auth-register@example.com", "s3cure-Pass-123")
 
 	if result.User.ID == 0 {
 		t.Fatal("expected non-zero user ID")
@@ -138,7 +138,7 @@ func TestAuth_Register_Success(t *testing.T) {
 func TestAuth_Register_DuplicateEmail(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "First User", "dup-auth@example.com", "password123")
+	_ = registerUser(t, "First User", "dup-auth@example.com", "s3cure-Pass-123")
 
 	// Second registration with same email
 	body := `{"name":"Second User","email":"dup-auth@example.com","password":"password456"}`
@@ -154,6 +154,19 @@ func TestAuth_Register_DuplicateEmail(t *testing.T) {
 
 	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("expected 409, got %d", resp.StatusCode)
+	}
+
+	// Another spelling of the same address is the same account.
+	body = `{"name":"Third User","email":"  DUP-Auth@Example.COM ","password":"password456"}`
+	req, _ = http.NewRequest(http.MethodPost, "/auth/register", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp2, err := request(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusConflict {
+		t.Fatalf("case variant: expected 409, got %d", resp2.StatusCode)
 	}
 }
 
@@ -193,8 +206,8 @@ func TestAuth_Register_ShortPassword(t *testing.T) {
 func TestAuth_Login_Success(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Login User", "login@example.com", "password123")
-	result := loginUser(t, "login@example.com", "password123")
+	_ = registerUser(t, "Login User", "login@example.com", "s3cure-Pass-123")
+	result := loginUser(t, "login@example.com", "s3cure-Pass-123")
 
 	if result.User.ID == 0 {
 		t.Fatal("expected non-zero user ID")
@@ -213,7 +226,7 @@ func TestAuth_Login_Success(t *testing.T) {
 func TestAuth_Login_WrongPassword(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Wrong Pass", "wrong-pass@example.com", "password123")
+	_ = registerUser(t, "Wrong Pass", "wrong-pass@example.com", "s3cure-Pass-123")
 
 	body := `{"email":"wrong-pass@example.com","password":"wrongpassword"}`
 	req, _ := http.NewRequest(http.MethodPost, "/auth/login",
@@ -238,7 +251,7 @@ func TestAuth_Login_WrongPassword(t *testing.T) {
 }
 
 func TestAuth_Login_NonExistentUser(t *testing.T) {
-	body := `{"email":"nonexistent@example.com","password":"password123"}`
+	body := `{"email":"nonexistent@example.com","password":"s3cure-Pass-123"}`
 	req, _ := http.NewRequest(http.MethodPost, "/auth/login",
 		bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -263,8 +276,8 @@ func TestAuth_Login_NonExistentUser(t *testing.T) {
 func TestAuth_Refresh_Success(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	reg := registerUser(t, "Refresh User", "refresh@example.com", "password123")
-	login := loginUser(t, "refresh@example.com", "password123")
+	reg := registerUser(t, "Refresh User", "refresh@example.com", "s3cure-Pass-123")
+	login := loginUser(t, "refresh@example.com", "s3cure-Pass-123")
 
 	result := refreshTokens(t, login.TokenPair.RefreshToken)
 
@@ -285,8 +298,8 @@ func TestAuth_Refresh_Success(t *testing.T) {
 func TestAuth_Refresh_OldTokenInvalid(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Old Token User", "old-token@example.com", "password123")
-	login := loginUser(t, "old-token@example.com", "password123")
+	_ = registerUser(t, "Old Token User", "old-token@example.com", "s3cure-Pass-123")
+	login := loginUser(t, "old-token@example.com", "s3cure-Pass-123")
 
 	oldRefreshToken := login.TokenPair.RefreshToken
 
@@ -314,8 +327,8 @@ func TestAuth_Refresh_TheftDetection(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
 	// 1. Register and login
-	_ = registerUser(t, "Theft User", "theft@example.com", "password123")
-	login := loginUser(t, "theft@example.com", "password123")
+	_ = registerUser(t, "Theft User", "theft@example.com", "s3cure-Pass-123")
+	login := loginUser(t, "theft@example.com", "s3cure-Pass-123")
 	oldRefreshToken := login.TokenPair.RefreshToken
 
 	// 2. Refresh once (attacker gets new tokens, old token marked as used)
@@ -358,8 +371,8 @@ func TestAuth_Refresh_TheftDetection(t *testing.T) {
 func TestAuth_Logout_Success(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Logout User", "logout@example.com", "password123")
-	login := loginUser(t, "logout@example.com", "password123")
+	_ = registerUser(t, "Logout User", "logout@example.com", "s3cure-Pass-123")
+	login := loginUser(t, "logout@example.com", "s3cure-Pass-123")
 
 	req, _ := http.NewRequest(http.MethodPost, "/auth/logout", nil)
 	req.Header.Set("Authorization", "Bearer "+login.TokenPair.AccessToken)
@@ -386,8 +399,8 @@ func TestAuth_Logout_Success(t *testing.T) {
 func TestAuth_Logout_TokenBlacklisted(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Blacklist User", "blacklist@example.com", "password123")
-	login := loginUser(t, "blacklist@example.com", "password123")
+	_ = registerUser(t, "Blacklist User", "blacklist@example.com", "s3cure-Pass-123")
+	login := loginUser(t, "blacklist@example.com", "s3cure-Pass-123")
 
 	// Logout to blacklist the access token
 	logoutReq, _ := http.NewRequest(http.MethodPost, "/auth/logout", nil)
@@ -421,9 +434,9 @@ func TestAuth_Logout_TokenBlacklisted(t *testing.T) {
 func TestAuth_CookieMode(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Cookie User", "cookie@example.com", "password123")
+	_ = registerUser(t, "Cookie User", "cookie@example.com", "s3cure-Pass-123")
 
-	body := `{"email":"cookie@example.com","password":"password123"}`
+	body := `{"email":"cookie@example.com","password":"s3cure-Pass-123"}`
 	req, _ := http.NewRequest(http.MethodPost, "/auth/login",
 		bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -506,4 +519,54 @@ func searchString(s, substr string) bool {
 		}
 	}
 	return false
+}
+
+// A request authenticated by the cookie that changes state must come from an
+// allowed origin: a third-party page can make the browser send the cookie,
+// but it cannot set Origin to one of ours.
+func TestAuth_CookieMode_RequiresAllowedOrigin(t *testing.T) {
+	t.Cleanup(func() { truncateUsers(t) })
+	_ = registerUser(t, "Csrf User", "csrf@example.com", "s3cure-Pass-123")
+
+	login, _ := http.NewRequest(http.MethodPost, "/auth/login",
+		bytes.NewBufferString(`{"email":"csrf@example.com","password":"s3cure-Pass-123"}`))
+	login.Header.Set("Content-Type", "application/json")
+	login.Header.Set("X-Auth-Mode", "cookie")
+	resp, err := request(login)
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+	resp.Body.Close()
+	var access *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "access_token" {
+			access = c
+		}
+	}
+	if access == nil {
+		t.Fatal("no access_token cookie")
+	}
+
+	logout := func(origin string) int {
+		req, _ := http.NewRequest(http.MethodPost, "/auth/logout", nil)
+		req.AddCookie(&http.Cookie{Name: access.Name, Value: access.Value})
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := request(req)
+		if err != nil {
+			t.Fatalf("logout: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	for _, origin := range []string{"", "https://evil.example.net"} {
+		if got := logout(origin); got != http.StatusForbidden {
+			t.Errorf("origin %q: expected 403, got %d", origin, got)
+		}
+	}
+	if got := logout("https://app.example.com"); got != http.StatusOK && got != http.StatusNoContent {
+		t.Errorf("allowed origin: expected success, got %d", got)
+	}
 }

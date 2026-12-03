@@ -24,7 +24,9 @@ func NewRedisClient(cfg *config.Config) (*redis.Client, error) {
 		return nil, fmt.Errorf("redis ping failed: %w", err)
 	}
 
-	if err := redisotel.InstrumentTracing(client); err != nil {
+	// Spans record the command name only: the arguments are cache keys and
+	// values (token ids, cached records).
+	if err := redisotel.InstrumentTracing(client, redisotel.WithDBStatement(false)); err != nil {
 		return nil, fmt.Errorf("failed to instrument redis tracing: %w", err)
 	}
 

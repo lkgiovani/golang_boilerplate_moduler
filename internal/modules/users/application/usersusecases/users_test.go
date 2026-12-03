@@ -3,6 +3,7 @@ package usersusecases_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -64,11 +65,18 @@ func (f *fakeUsers) GetByEmail(_ context.Context, email string) (*usersdomain.Us
 	return nil, usersdomain.UserNotFound()
 }
 
-// plainHasher makes hashes readable in assertions.
-type plainHasher struct{}
+// plainHasher makes hashes readable in assertions and counts comparisons.
+type plainHasher struct {
+	comparisons *int
+}
 
 func (plainHasher) Hash(plain string) (string, error) { return "hashed:" + plain, nil }
-func (plainHasher) Matches(hash, plain string) bool   { return hash == "hashed:"+plain }
+func (h plainHasher) Matches(hash, plain string) bool {
+	if h.comparisons != nil {
+		*h.comparisons++
+	}
+	return hash == "hashed:"+plain
+}
 
 func newAccounts() (userscontract.Accounts, *fakeUsers) {
 	repo := &fakeUsers{}
@@ -77,7 +85,7 @@ func newAccounts() (userscontract.Accounts, *fakeUsers) {
 
 func register(t *testing.T, accounts userscontract.Accounts) userscontract.Account {
 	t.Helper()
-	account, err := accounts.Register(context.Background(), userscontract.RegisterInput{Name: "Ana", Email: "ana@example.com", Password: "password123"})
+	account, err := accounts.Register(context.Background(), userscontract.RegisterInput{Name: "Ana", Email: "ana@example.com", Password: "s3cure-Pass-123"})
 	if err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -91,7 +99,7 @@ func TestAccounts_Register(t *testing.T) {
 	if account.ID == 0 || !account.Active || account.EmailVerified || account.Source != usersdomain.SourceLocal {
 		t.Fatalf("unexpected account: %+v", account)
 	}
-	if hash, _ := repo.rows[0].PasswordHash(); hash != "hashed:password123" {
+	if hash, _ := repo.rows[0].PasswordHash(); hash != "hashed:s3cure-Pass-123" {
 		t.Fatalf("password must be stored hashed, got %q", hash)
 	}
 
@@ -100,9 +108,12 @@ func TestAccounts_Register(t *testing.T) {
 		in   userscontract.RegisterInput
 		code errs.Code
 	}{
-		"missing fields": {userscontract.RegisterInput{Email: "x@y.z", Password: "password123"}, errs.EBADREQUEST},
-		"short password": {userscontract.RegisterInput{Name: "Bia", Email: "bia@example.com", Password: "short"}, errs.EBADREQUEST},
-		"email taken":    {userscontract.RegisterInput{Name: "Ana 2", Email: "ana@example.com", Password: "password123"}, errs.EDUPLICATION},
+		"missing fields":     {userscontract.RegisterInput{Email: "x@y.z", Password: "s3cure-Pass-123"}, errs.EBADREQUEST},
+		"short password":     {userscontract.RegisterInput{Name: "Bia", Email: "bia@example.com", Password: "short"}, errs.EBADREQUEST},
+		"password over 72":   {userscontract.RegisterInput{Name: "Bia", Email: "bia@example.com", Password: strings.Repeat("p", 73)}, errs.EBADREQUEST},
+		"invalid email":      {userscontract.RegisterInput{Name: "Bia", Email: "bia@example.com\r\nBcc: x@example.com", Password: "s3cure-Pass-123"}, errs.EBADREQUEST},
+		"email taken":        {userscontract.RegisterInput{Name: "Ana 2", Email: "ana@example.com", Password: "s3cure-Pass-123"}, errs.EDUPLICATION},
+		"email taken, cased": {userscontract.RegisterInput{Name: "Ana 3", Email: " ANA@Example.com ", Password: "s3cure-Pass-123"}, errs.EDUPLICATION},
 	}
 	for name, tc := range cases {
 		if _, err := accounts.Register(ctx, tc.in); errs.ErrorCode(err) != tc.code {
@@ -119,19 +130,61 @@ func TestAccounts_Authenticate(t *testing.T) {
 	register(t, accounts)
 	ctx := context.Background()
 
-	if account, err := accounts.Authenticate(ctx, "ana@example.com", "password123"); err != nil || account.Email != "ana@example.com" {
+	if account, err := accounts.Authenticate(ctx, "ana@example.com", "s3cure-Pass-123"); err != nil || account.Email != "ana@example.com" {
 		t.Fatalf("valid credentials: %v", err)
 	}
-	for name, creds := range map[string][2]string{"wrong password": {"ana@example.com", "nope"}, "unknown email": {"ghost@example.com", "password123"}} {
-		if _, err := accounts.Authenticate(ctx, creds[0], creds[1]); errs.ErrorCode(err) != errs.EUNAUTHORIZED {
-			t.Errorf("%s: expected EUNAUTHORIZED, got %v", name, err)
+	if _, err := accounts.Authenticate(ctx, "  Ana@EXAMPLE.com", "s3cure-Pass-123"); err != nil {
+		t.Fatalf("the email is matched in its canonical form: %v", err)
+	}
+	for name, creds := range map[string][2]string{
+		"wrong password":   {"ana@example.com", "nope"},
+		"unknown email":    {"ghost@example.com", "s3cure-Pass-123"},
+		"malformed email":  {"not-an-email", "s3cure-Pass-123"},
+		"password over 72": {"ana@example.com", "s3cure-Pass-123" + strings.Repeat("x", 70)},
+	} {
+		_, err := accounts.Authenticate(ctx, creds[0], creds[1])
+		if errs.ErrorCode(err) != errs.EUNAUTHORIZED || errs.ErrorMessage(err) != "invalid credentials" {
+			t.Errorf("%s: expected the uniform invalid credentials error, got %v", name, err)
 		}
 	}
 
 	// An infrastructure failure is not "invalid credentials".
 	repo.failOn = errs.Errorf(errs.EINTERNAL, "db down")
-	if _, err := accounts.Authenticate(ctx, "ana@example.com", "password123"); errs.ErrorCode(err) != errs.EINTERNAL {
+	if _, err := accounts.Authenticate(ctx, "ana@example.com", "s3cure-Pass-123"); errs.ErrorCode(err) != errs.EINTERNAL {
 		t.Fatalf("infrastructure errors must not be masked, got %v", err)
+	}
+}
+
+// An unknown email must cost the same password comparison as a known one,
+// so the response time does not reveal which emails have an account.
+func TestAccounts_AuthenticateUnknownEmailComparesAPassword(t *testing.T) {
+	comparisons := 0
+	repo := &fakeUsers{}
+	accounts := usersusecases.NewAccountService(repo, plainHasher{comparisons: &comparisons})
+	ctx := context.Background()
+
+	if _, err := accounts.Authenticate(ctx, "ghost@example.com", "s3cure-Pass-123"); errs.ErrorCode(err) != errs.EUNAUTHORIZED {
+		t.Fatalf("unknown email: %v", err)
+	}
+	if comparisons != 1 {
+		t.Fatalf("unknown email made %d password comparisons, want 1", comparisons)
+	}
+}
+
+// The disabled state is only revealed to whoever knows the password.
+func TestAccounts_AuthenticateDisabledAccount(t *testing.T) {
+	accounts, repo := newAccounts()
+	register(t, accounts)
+	disabled := repo.rows[0].Snapshot()
+	disabled.Active = false
+	repo.rows[0] = usersdomain.RestoreUser(disabled)
+	ctx := context.Background()
+
+	if _, err := accounts.Authenticate(ctx, "ana@example.com", "wrong-password"); errs.ErrorMessage(err) != "invalid credentials" {
+		t.Fatalf("wrong password on a disabled account must look like any failure, got %v", err)
+	}
+	if _, err := accounts.Authenticate(ctx, "ana@example.com", "s3cure-Pass-123"); errs.ErrorMessage(err) != "account disabled" {
+		t.Fatalf("right password on a disabled account, got %v", err)
 	}
 }
 
@@ -143,10 +196,13 @@ func TestAccounts_PasswordChanges(t *testing.T) {
 	if err := accounts.ChangePassword(ctx, account.ID, "wrong", "newpassword1"); errs.ErrorCode(err) != errs.EUNAUTHORIZED {
 		t.Fatalf("wrong current password, got %v", err)
 	}
-	if err := accounts.ChangePassword(ctx, account.ID, "password123", "short"); errs.ErrorCode(err) != errs.EBADREQUEST {
+	if err := accounts.ChangePassword(ctx, account.ID, "s3cure-Pass-123", "short"); errs.ErrorCode(err) != errs.EBADREQUEST {
 		t.Fatalf("short new password, got %v", err)
 	}
-	if err := accounts.ChangePassword(ctx, account.ID, "password123", "newpassword1"); err != nil {
+	if err := accounts.ChangePassword(ctx, account.ID, "s3cure-Pass-123", strings.Repeat("n", 73)); errs.ErrorCode(err) != errs.EBADREQUEST {
+		t.Fatalf("new password over 72 bytes, got %v", err)
+	}
+	if err := accounts.ChangePassword(ctx, account.ID, "s3cure-Pass-123", "newpassword1"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := accounts.Authenticate(ctx, "ana@example.com", "newpassword1"); err != nil {
@@ -186,6 +242,12 @@ func TestAccounts_ConfirmEmailAndRecordAccess(t *testing.T) {
 	if _, err := accounts.GetByEmail(ctx, "ghost@example.com"); !errs.IsNotFound(err) {
 		t.Fatalf("unknown email, got %v", err)
 	}
+	if _, err := accounts.GetByEmail(ctx, "not an email"); !errs.IsNotFound(err) {
+		t.Fatalf("malformed email, got %v", err)
+	}
+	if got, err := accounts.GetByEmail(ctx, "ANA@example.com"); err != nil || got.ID != account.ID {
+		t.Fatalf("lookup must use the canonical form: %+v (%v)", got, err)
+	}
 }
 
 func TestCreateUser(t *testing.T) {
@@ -200,13 +262,16 @@ func TestCreateUser(t *testing.T) {
 	if _, err := uc.Execute(ctx, usersusecases.CreateUserInput{Name: "Outro", Email: "joao@example.com"}); errs.ErrorCode(err) != errs.EDUPLICATION {
 		t.Fatalf("duplicate email, got %v", err)
 	}
+	if _, err := uc.Execute(ctx, usersusecases.CreateUserInput{Name: "Outro", Email: "JOAO@example.com"}); errs.ErrorCode(err) != errs.EDUPLICATION {
+		t.Fatalf("duplicate email in another case, got %v", err)
+	}
 	if _, err := uc.Execute(ctx, usersusecases.CreateUserInput{Email: "x@y.z"}); errs.ErrorCode(err) != errs.EBADREQUEST {
 		t.Fatalf("missing name, got %v", err)
 	}
 
 	boom := errors.New("insert failed")
 	failing := usersusecases.NewCreateUserUseCase(&fakeUsers{failOn: boom})
-	if _, err := failing.Execute(ctx, usersusecases.CreateUserInput{Name: "A", Email: "a@b.c"}); !errors.Is(err, boom) {
+	if _, err := failing.Execute(ctx, usersusecases.CreateUserInput{Name: "A", Email: "a@b.co"}); !errors.Is(err, boom) {
 		t.Fatalf("repository errors must propagate, got %v", err)
 	}
 }

@@ -51,7 +51,7 @@ type emailVerificationTokenModel struct {
 	ID         int64 `gorm:"primaryKey;autoIncrement"`
 	UserID     int64
 	Email      string
-	Token      string
+	TokenHash  string
 	ExpiresAt  time.Time
 	VerifiedAt *time.Time
 	Used       bool
@@ -62,18 +62,18 @@ func (emailVerificationTokenModel) TableName() string { return "email_verificati
 
 func emailTokenToModel(t *authdomain.EmailVerificationToken) *emailVerificationTokenModel {
 	s := t.Snapshot()
-	return &emailVerificationTokenModel{ID: s.ID, UserID: s.UserID, Email: s.Email, Token: s.Token, ExpiresAt: s.ExpiresAt, VerifiedAt: s.VerifiedAt, Used: s.Used, CreatedAt: s.CreatedAt}
+	return &emailVerificationTokenModel{ID: s.ID, UserID: s.UserID, Email: s.Email, TokenHash: s.TokenHash, ExpiresAt: s.ExpiresAt, VerifiedAt: s.VerifiedAt, Used: s.Used, CreatedAt: s.CreatedAt}
 }
 
 func emailTokenToDomain(m *emailVerificationTokenModel) *authdomain.EmailVerificationToken {
-	return authdomain.RestoreEmailVerificationToken(authdomain.EmailVerificationTokenSnapshot{ID: m.ID, UserID: m.UserID, Email: m.Email, Token: m.Token, ExpiresAt: m.ExpiresAt, VerifiedAt: m.VerifiedAt, Used: m.Used, CreatedAt: m.CreatedAt})
+	return authdomain.RestoreEmailVerificationToken(authdomain.EmailVerificationTokenSnapshot{ID: m.ID, UserID: m.UserID, Email: m.Email, TokenHash: m.TokenHash, ExpiresAt: m.ExpiresAt, VerifiedAt: m.VerifiedAt, Used: m.Used, CreatedAt: m.CreatedAt})
 }
 
 type passwordResetTokenModel struct {
 	ID        int64 `gorm:"primaryKey;autoIncrement"`
 	UserID    int64
 	Email     string
-	Token     string
+	TokenHash string
 	ExpiresAt time.Time
 	Used      bool
 	UsedAt    *time.Time
@@ -84,9 +84,9 @@ func (passwordResetTokenModel) TableName() string { return "password_reset_token
 
 func resetTokenToModel(t *authdomain.PasswordResetToken) *passwordResetTokenModel {
 	s := t.Snapshot()
-	return &passwordResetTokenModel{ID: s.ID, UserID: s.UserID, Email: s.Email, Token: s.Token, ExpiresAt: s.ExpiresAt, Used: s.Used, UsedAt: s.UsedAt, CreatedAt: s.CreatedAt}
+	return &passwordResetTokenModel{ID: s.ID, UserID: s.UserID, Email: s.Email, TokenHash: s.TokenHash, ExpiresAt: s.ExpiresAt, Used: s.Used, UsedAt: s.UsedAt, CreatedAt: s.CreatedAt}
 }
 
 func resetTokenToDomain(m *passwordResetTokenModel) *authdomain.PasswordResetToken {
-	return authdomain.RestorePasswordResetToken(authdomain.PasswordResetTokenSnapshot{ID: m.ID, UserID: m.UserID, Email: m.Email, Token: m.Token, ExpiresAt: m.ExpiresAt, Used: m.Used, UsedAt: m.UsedAt, CreatedAt: m.CreatedAt})
+	return authdomain.RestorePasswordResetToken(authdomain.PasswordResetTokenSnapshot{ID: m.ID, UserID: m.UserID, Email: m.Email, TokenHash: m.TokenHash, ExpiresAt: m.ExpiresAt, Used: m.Used, UsedAt: m.UsedAt, CreatedAt: m.CreatedAt})
 }

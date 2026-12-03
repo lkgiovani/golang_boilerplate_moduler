@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"golang_boilerplate_module/internal/shared/domain/providers"
@@ -14,6 +15,17 @@ import (
 )
 
 var cacheTracer = otel.Tracer("cache.provider")
+
+// keyNamespace returns the part of a cache key before the first ':' (e.g.
+// "blacklist" for "blacklist:<token id>"). Spans record the namespace and
+// never the full key, which embeds identifiers of users and tokens.
+func keyNamespace(key string) attribute.KeyValue {
+	namespace, _, found := strings.Cut(key, ":")
+	if !found {
+		namespace = "none"
+	}
+	return attribute.String("cache.namespace", namespace)
+}
 
 type RedisCacheProvider struct {
 	client *redis.Client
@@ -27,7 +39,7 @@ func (r *RedisCacheProvider) Get(ctx context.Context, key string) (string, error
 	ctx, span := cacheTracer.Start(ctx, "RedisCacheProvider.Get")
 	defer span.End()
 
-	span.SetAttributes(attribute.String("cache.key", key))
+	span.SetAttributes(keyNamespace(key))
 
 	val, err := r.client.Get(ctx, key).Result()
 	if err != nil {
@@ -51,7 +63,7 @@ func (r *RedisCacheProvider) Set(ctx context.Context, key string, value string, 
 	defer span.End()
 
 	span.SetAttributes(
-		attribute.String("cache.key", key),
+		keyNamespace(key),
 		attribute.Int64("cache.ttl_ms", ttl.Milliseconds()),
 	)
 
@@ -69,7 +81,7 @@ func (r *RedisCacheProvider) Delete(ctx context.Context, key string) error {
 	ctx, span := cacheTracer.Start(ctx, "RedisCacheProvider.Delete")
 	defer span.End()
 
-	span.SetAttributes(attribute.String("cache.key", key))
+	span.SetAttributes(keyNamespace(key))
 
 	if err := r.client.Del(ctx, key).Err(); err != nil {
 		span.SetStatus(codes.Error, "delete failed")
@@ -85,7 +97,7 @@ func (r *RedisCacheProvider) Exists(ctx context.Context, key string) (bool, erro
 	ctx, span := cacheTracer.Start(ctx, "RedisCacheProvider.Exists")
 	defer span.End()
 
-	span.SetAttributes(attribute.String("cache.key", key))
+	span.SetAttributes(keyNamespace(key))
 
 	count, err := r.client.Exists(ctx, key).Result()
 	if err != nil {

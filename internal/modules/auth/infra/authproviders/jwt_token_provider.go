@@ -12,8 +12,23 @@ import (
 	"github.com/google/uuid"
 )
 
+// Token dates carry milliseconds (RFC 7519 allows fractional NumericDate).
+// Revoking every token of a user compares iat with the revocation time; at
+// whole seconds a token issued just before a password change, in the same
+// second, would survive it. This is the only JWT user in the process.
+func init() { jwt.TimePrecision = time.Millisecond }
+
+// Values of the "typ" claim. Each validator accepts only its own type, so a
+// refresh token never passes as an access token (and vice versa) even if
+// both were signed with the same key.
+const (
+	accessTokenType  = "access"
+	refreshTokenType = "refresh"
+)
+
 // accessClaims represents the JWT claims for an access token.
 type accessClaims struct {
+	Type          string `json:"typ"`
 	UserID        int64  `json:"user_id"`
 	Email         string `json:"email"`
 	Admin         bool   `json:"admin"`
@@ -23,7 +38,8 @@ type accessClaims struct {
 
 // refreshClaims represents the JWT claims for a refresh token.
 type refreshClaims struct {
-	UserID int64 `json:"user_id"`
+	Type   string `json:"typ"`
+	UserID int64  `json:"user_id"`
 	jwt.RegisteredClaims
 }
 
@@ -46,6 +62,7 @@ func (p *JWTTokenProvider) Issue(claims authdomain.TokenClaims) (*authdomain.Iss
 	refreshTokenID := uuid.New().String()
 
 	access := jwt.NewWithClaims(jwt.SigningMethodHS256, accessClaims{
+		Type:          accessTokenType,
 		UserID:        claims.UserID,
 		Email:         claims.Email,
 		Admin:         claims.Admin,
@@ -64,6 +81,7 @@ func (p *JWTTokenProvider) Issue(claims authdomain.TokenClaims) (*authdomain.Iss
 	}
 
 	refresh := jwt.NewWithClaims(jwt.SigningMethodHS256, refreshClaims{
+		Type:   refreshTokenType,
 		UserID: claims.UserID,
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(refreshExpiry),
@@ -87,6 +105,11 @@ func (p *JWTTokenProvider) Issue(claims authdomain.TokenClaims) (*authdomain.Iss
 	}, nil
 }
 
+// AccessTokenLifetime is how long a freshly issued access token is valid.
+func (p *JWTTokenProvider) AccessTokenLifetime() time.Duration {
+	return time.Duration(p.cfg.AccessExpiry) * time.Minute
+}
+
 // ValidateAccessToken parses and validates an access token, returning the
 // embedded claims. It enforces HS256 signing method, expiry, and issuer.
 func (p *JWTTokenProvider) ValidateAccessToken(tokenString string) (*authdomain.TokenClaims, error) {
@@ -98,13 +121,14 @@ func (p *JWTTokenProvider) ValidateAccessToken(tokenString string) (*authdomain.
 	},
 		jwt.WithIssuer(p.cfg.Issuer),
 		jwt.WithExpirationRequired(),
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("invalid access token: %w", err)
 	}
 
 	claims, ok := token.Claims.(*accessClaims)
-	if !ok || !token.Valid {
+	if !ok || !token.Valid || claims.Type != accessTokenType || claims.ID == "" || claims.IssuedAt == nil {
 		return nil, fmt.Errorf("invalid access token claims")
 	}
 
@@ -114,6 +138,7 @@ func (p *JWTTokenProvider) ValidateAccessToken(tokenString string) (*authdomain.
 		Admin:         claims.Admin,
 		TokenID:       claims.ID,
 		EmailVerified: claims.EmailVerified,
+		IssuedAt:      claims.IssuedAt.Time,
 	}
 	if claims.ExpiresAt != nil {
 		out.ExpiresAt = claims.ExpiresAt.Time
@@ -132,13 +157,14 @@ func (p *JWTTokenProvider) ValidateRefreshToken(tokenString string) (*authdomain
 	},
 		jwt.WithIssuer(p.cfg.Issuer),
 		jwt.WithExpirationRequired(),
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("invalid refresh token: %w", err)
 	}
 
 	claims, ok := token.Claims.(*refreshClaims)
-	if !ok || !token.Valid {
+	if !ok || !token.Valid || claims.Type != refreshTokenType {
 		return nil, fmt.Errorf("invalid refresh token claims")
 	}
 

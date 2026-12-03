@@ -15,6 +15,7 @@ type Gateway struct {
 	CreateCustomerCalled     bool
 	CreateCheckoutCalled     bool
 	CancelSubscriptionCalled bool
+	CancelSubscriptionErr    error
 	LastCustomerInput        *plansprovider.CreateCustomerInput
 	LastCheckoutInput        *plansprovider.CreateCheckoutInput
 	LastCancelSubID          string
@@ -93,7 +94,7 @@ func (m *Gateway) CreateCheckoutSession(_ context.Context, input plansprovider.C
 func (m *Gateway) CancelSubscription(_ context.Context, subscriptionID string) error {
 	m.CancelSubscriptionCalled = true
 	m.LastCancelSubID = subscriptionID
-	return nil
+	return m.CancelSubscriptionErr
 }
 
 func (m *Gateway) ParseEvent(payload []byte, signature string) (*plansprovider.PaymentEvent, error) {

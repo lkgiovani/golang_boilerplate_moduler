@@ -1,6 +1,8 @@
 package authhttp
 
 import (
+	"bytes"
+	"html/template"
 	"time"
 
 	"golang_boilerplate_module/internal/config"
@@ -8,6 +10,7 @@ import (
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/shared/application/usecase"
 	"golang_boilerplate_module/internal/shared/infra/http/httpauth"
+	"golang_boilerplate_module/internal/shared/infra/http/middleware"
 
 	"github.com/gofiber/fiber/v2"
 )
@@ -22,7 +25,9 @@ type AuthController struct {
 	forgotPassword usecase.UseCase[authusecases.ForgotPasswordInput, usecase.None]
 	resetPassword  usecase.UseCase[authusecases.ResetPasswordInput, usecase.None]
 	changePassword usecase.UseCase[authusecases.ChangePasswordInput, usecase.None]
+	resendVerify   usecase.UseCase[authusecases.ResendVerificationInput, usecase.None]
 	jwt            config.JWTConfig
+	origins        originGuard
 }
 
 func NewAuthController(
@@ -34,6 +39,7 @@ func NewAuthController(
 	forgotPassword usecase.UseCase[authusecases.ForgotPasswordInput, usecase.None],
 	resetPassword usecase.UseCase[authusecases.ResetPasswordInput, usecase.None],
 	changePassword usecase.UseCase[authusecases.ChangePasswordInput, usecase.None],
+	resendVerify usecase.UseCase[authusecases.ResendVerificationInput, usecase.None],
 	cfg *config.Config,
 ) *AuthController {
 	return &AuthController{
@@ -45,7 +51,9 @@ func NewAuthController(
 		forgotPassword: forgotPassword,
 		resetPassword:  resetPassword,
 		changePassword: changePassword,
+		resendVerify:   resendVerify,
 		jwt:            cfg.JWT,
+		origins:        newOriginGuard(cfg),
 	}
 }
 
@@ -64,6 +72,12 @@ func (ctrl *AuthController) Register(c *fiber.Ctx) error {
 	})
 	if err != nil {
 		return err
+	}
+	if out.PendingVerification {
+		return c.Status(fiber.StatusCreated).JSON(pendingVerificationResponse{
+			User:    toUserResponse(out.Account),
+			Message: "check your email to confirm the account before signing in",
+		})
 	}
 	return ctrl.respondSession(c, fiber.StatusCreated, out)
 }
@@ -96,6 +110,11 @@ func (ctrl *AuthController) RefreshToken(c *fiber.Ctx) error {
 	refreshToken := req.RefreshToken
 	if refreshToken == "" {
 		refreshToken = c.Cookies(refreshTokenCookie)
+		if refreshToken != "" {
+			if err := ctrl.origins.check(c); err != nil {
+				return err
+			}
+		}
 	}
 
 	tokens, err := ctrl.refreshToken.Execute(c.UserContext(), authusecases.RefreshTokenInput{
@@ -135,18 +154,53 @@ func (ctrl *AuthController) Logout(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "logged out successfully"})
 }
 
-// ConfirmEmail handles POST and GET /auth/confirm-email.
+// ConfirmEmail handles POST /auth/confirm-email. The token comes in the
+// body (JSON or form); a query string is ignored, so a GET (a link scanner,
+// a prefetch) never confirms an account.
 func (ctrl *AuthController) ConfirmEmail(c *fiber.Ctx) error {
 	var req confirmEmailRequest
-	_ = c.BodyParser(&req)
-	if req.Token == "" {
-		req.Token = c.Query("token")
+	if err := c.BodyParser(&req); err != nil {
+		return authdomain.InvalidRequestBody()
 	}
 
 	if _, err := ctrl.confirmEmail.Execute(c.UserContext(), authusecases.ConfirmEmailInput{Token: req.Token}); err != nil {
 		return err
 	}
 	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "email confirmed"})
+}
+
+// ConfirmEmailPage handles GET /auth/confirm-email, the target of the link
+// in the email. It changes nothing: it shows a button that POSTs the token.
+func (ctrl *AuthController) ConfirmEmailPage(c *fiber.Ctx) error {
+	var page bytes.Buffer
+	if err := confirmEmailPage.Execute(&page, map[string]string{"Token": c.Query("token")}); err != nil {
+		return err
+	}
+	c.Set(fiber.HeaderContentType, fiber.MIMETextHTMLCharsetUTF8)
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	// The page holds a form and nothing else: no script, no style.
+	c.Set(fiber.HeaderContentSecurityPolicy, "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
+	return c.Status(fiber.StatusOK).Send(page.Bytes())
+}
+
+var confirmEmailPage = template.Must(template.New("confirm").Parse(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Confirm your email</title></head>
+<body><form method="post" action="/auth/confirm-email">
+<input type="hidden" name="token" value="{{.Token}}">
+<button type="submit">Confirm my email</button>
+</form></body></html>`))
+
+// ResendVerification handles POST /auth/resend-verification. The answer is
+// the same whether or not the email has an account.
+func (ctrl *AuthController) ResendVerification(c *fiber.Ctx) error {
+	var req forgotPasswordRequest
+	if err := c.BodyParser(&req); err != nil {
+		return authdomain.InvalidRequestBody()
+	}
+	if _, err := ctrl.resendVerify.Execute(c.UserContext(), authusecases.ResendVerificationInput{Email: req.Email}); err != nil {
+		return err
+	}
+	return c.Status(fiber.StatusAccepted).JSON(fiber.Map{"message": "if the account exists and is not confirmed, a new link has been sent"})
 }
 
 // ForgotPassword handles POST /auth/forgot-password.
@@ -197,7 +251,9 @@ func (ctrl *AuthController) ChangePassword(c *fiber.Ctx) error {
 	}); err != nil {
 		return err
 	}
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "password changed"})
+	// Every session ended with the change, this one included.
+	clearAuthCookies(c)
+	return c.Status(fiber.StatusOK).JSON(fiber.Map{"message": "password changed, sign in again"})
 }
 
 // respondSession delivers the tokens in cookies (cookie mode) or in the body.
@@ -227,7 +283,7 @@ func clientInfo(c *fiber.Ctx, bodyDeviceID string) authusecases.ClientInfo {
 	if deviceID == "" {
 		deviceID = c.Get("X-Device-ID")
 	}
-	return authusecases.ClientInfo{DeviceID: deviceID, UserAgent: c.Get("User-Agent"), IPAddress: c.IP()}
+	return authusecases.ClientInfo{DeviceID: deviceID, UserAgent: c.Get("User-Agent"), IPAddress: middleware.ClientIP(c)}
 }
 
 func (ctrl *AuthController) setAuthCookies(c *fiber.Ctx, tokens authusecases.TokensOutput) {

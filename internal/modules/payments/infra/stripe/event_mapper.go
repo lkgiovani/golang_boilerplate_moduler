@@ -18,6 +18,9 @@ func mapEvent(raw []byte, evt stripelib.Event) (*plansprovider.PaymentEvent, err
 		GatewayEventID: evt.ID,
 		RawPayload:     json.RawMessage(raw),
 	}
+	if evt.Created > 0 {
+		pe.OccurredAt = time.Unix(evt.Created, 0)
+	}
 
 	var obj map[string]any
 	if evt.Data != nil && len(evt.Data.Raw) > 0 {
@@ -25,15 +28,21 @@ func mapEvent(raw []byte, evt stripelib.Event) (*plansprovider.PaymentEvent, err
 	}
 
 	switch string(evt.Type) {
-	case "checkout.session.completed":
-		pe.Type = plansprovider.PaymentEventCheckoutCompleted
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded":
+		// "completed" also fires when the customer chose a delayed method
+		// (bank slip, transfer) that is not paid yet: only a settled payment
+		// activates. The async success event arrives when it settles.
+		pe.Type = plansprovider.PaymentEventCheckoutAwaitingPayment
+		if checkoutPaid(obj) {
+			pe.Type = plansprovider.PaymentEventCheckoutCompleted
+		}
 		pe.GatewayCheckoutSessionRef, _ = obj["id"].(string)
-		pe.GatewayCustomerRef, _ = obj["customer"].(string)
-		pe.GatewaySubscriptionRef, _ = obj["subscription"].(string)
+		pe.GatewayCustomerRef = objectID(obj["customer"])
+		pe.GatewaySubscriptionRef = objectID(obj["subscription"])
 
 	case "invoice.paid":
 		pe.Type = plansprovider.PaymentEventPaymentSucceeded
-		pe.GatewaySubscriptionRef, _ = obj["subscription"].(string)
+		pe.GatewaySubscriptionRef = invoiceSubscription(obj)
 		if periodStart, ok := obj["period_start"].(float64); ok {
 			t := time.Unix(int64(periodStart), 0)
 			pe.CurrentPeriodStart = &t
@@ -52,7 +61,7 @@ func mapEvent(raw []byte, evt stripelib.Event) (*plansprovider.PaymentEvent, err
 
 	case "invoice.payment_failed":
 		pe.Type = plansprovider.PaymentEventPaymentFailed
-		pe.GatewaySubscriptionRef, _ = obj["subscription"].(string)
+		pe.GatewaySubscriptionRef = invoiceSubscription(obj)
 		if reason, ok := obj["last_finalization_error"].(map[string]any); ok {
 			if msg, ok := reason["message"].(string); ok {
 				pe.FailureReason = msg
@@ -78,6 +87,43 @@ func mapEvent(raw []byte, evt stripelib.Event) (*plansprovider.PaymentEvent, err
 	}
 
 	return pe, nil
+}
+
+// checkoutPaid reports whether a checkout session is settled.
+func checkoutPaid(session map[string]any) bool {
+	switch session["payment_status"] {
+	case "paid", "no_payment_required":
+		return true
+	}
+	return false
+}
+
+// invoiceSubscription returns the subscription an invoice bills. From API
+// version 2025-03-31.basil (stripe-go v82 pins 2025-08-27.basil) it lives in
+// parent.subscription_details.subscription; the top-level "subscription"
+// field of older versions is the fallback.
+func invoiceSubscription(invoice map[string]any) string {
+	if parent, ok := invoice["parent"].(map[string]any); ok {
+		if details, ok := parent["subscription_details"].(map[string]any); ok {
+			if id := objectID(details["subscription"]); id != "" {
+				return id
+			}
+		}
+	}
+	return objectID(invoice["subscription"])
+}
+
+// objectID reads a Stripe reference, which is either the id string or the
+// expanded object.
+func objectID(value any) string {
+	switch v := value.(type) {
+	case string:
+		return v
+	case map[string]any:
+		id, _ := v["id"].(string)
+		return id
+	}
+	return ""
 }
 
 // mapSubscriptionStatus translates Stripe's subscription vocabulary into the

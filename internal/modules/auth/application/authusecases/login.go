@@ -26,6 +26,7 @@ type LoginUseCase struct {
 	accounts userscontract.Accounts
 	blocks   securitycontract.BlockChecker
 	sessions sessionIssuer
+	policy   Policy
 	logger   providers.LoggerProvider
 }
 
@@ -34,12 +35,14 @@ func NewLoginUseCase(
 	blocks securitycontract.BlockChecker,
 	tokens authprovider.TokenProvider,
 	refreshTokens authrepo.RefreshTokenRepository,
+	policy Policy,
 	logger providers.LoggerProvider,
 ) usecase.UseCase[LoginInput, SessionOutput] {
 	return &LoginUseCase{
 		accounts: accounts,
 		blocks:   blocks,
 		sessions: sessionIssuer{tokens: tokens, refreshTokens: refreshTokens},
+		policy:   policy,
 		logger:   logger,
 	}
 }
@@ -55,6 +58,9 @@ func (uc *LoginUseCase) Execute(ctx context.Context, input LoginInput) (SessionO
 	}
 	if err := ensureNotBlocked(ctx, uc.blocks, account.ID); err != nil {
 		return SessionOutput{}, err
+	}
+	if uc.policy.RequireEmailVerification && !account.EmailVerified {
+		return SessionOutput{}, authdomain.EmailNotVerified()
 	}
 
 	now := time.Now()

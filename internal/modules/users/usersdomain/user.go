@@ -2,7 +2,11 @@ package usersdomain
 
 import (
 	"encoding/json"
+	"net/url"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // SourceLocal marks accounts that sign in with a password kept by this system.
@@ -23,6 +27,44 @@ type User struct {
 	lastAccess    *time.Time
 	createdAt     time.Time
 	updatedAt     *time.Time
+
+	// changed records what was modified since the user was loaded, so the
+	// repository writes those fields and nothing else.
+	changed map[UserField]bool
+}
+
+// UserField names a piece of state that can change after the account exists.
+type UserField string
+
+const (
+	FieldName          UserField = "name"
+	FieldImgURL        UserField = "img_url"
+	FieldPasswordHash  UserField = "password_hash"
+	FieldEmailVerified UserField = "email_verified"
+	FieldLastAccess    UserField = "last_access"
+)
+
+// maxImgURLLength bounds the profile picture URL.
+const maxImgURLLength = 2048
+
+// MaxNameLength bounds the display name, in characters. The name is
+// rendered in the emails the service sends, so it must not carry a message.
+const MaxNameLength = 100
+
+// validateName rejects blank, overlong and control-character names.
+func validateName(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return NameCannotBeEmpty()
+	}
+	if utf8.RuneCountInString(name) > MaxNameLength || !utf8.ValidString(name) {
+		return InvalidName()
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return InvalidName()
+		}
+	}
+	return nil
 }
 
 // UserSnapshot is the persisted state of a User.
@@ -42,12 +84,20 @@ type UserSnapshot struct {
 	UpdatedAt     *time.Time
 }
 
-// NewUser creates an active, unverified account without credentials.
+// NewUser creates an active, unverified account without credentials. The
+// email is stored in its canonical form (see NormalizeEmail).
 func NewUser(name, email string) (*User, error) {
 	if name == "" || email == "" {
 		return nil, MissingNameOrEmail()
 	}
-	return &User{name: name, email: email, active: true, source: SourceLocal}, nil
+	if err := validateName(name); err != nil {
+		return nil, err
+	}
+	normalized, err := NormalizeEmail(email)
+	if err != nil {
+		return nil, err
+	}
+	return &User{name: name, email: normalized, active: true, source: SourceLocal}, nil
 }
 
 // NewLocalUser creates an account that signs in with a password.
@@ -82,19 +132,69 @@ func (u *User) ID() int64     { return u.id }
 func (u *User) Name() string  { return u.name }
 func (u *User) Email() string { return u.email }
 
-// UpdateProfile changes the fields the user owns. Nil means "keep".
+// Changed lists the fields modified since the user was created or restored.
+//
+// Saving only these fields is what keeps two concurrent changes from undoing
+// each other: a sign-in that records the access time must not write back the
+// password hash it read before a password reset.
+func (u *User) Changed() []UserField {
+	fields := make([]UserField, 0, len(u.changed))
+	for _, field := range []UserField{FieldName, FieldImgURL, FieldPasswordHash, FieldEmailVerified, FieldLastAccess} {
+		if u.changed[field] {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+func (u *User) markChanged(field UserField) {
+	if u.changed == nil {
+		u.changed = make(map[UserField]bool)
+	}
+	u.changed[field] = true
+}
+
+// UpdateProfile changes the fields the user owns. Nil means "keep"; an
+// empty picture URL removes the picture.
 func (u *User) UpdateProfile(name, imgURL *string) error {
 	if name == nil && imgURL == nil {
 		return NoFieldsToUpdate()
 	}
 	if name != nil {
-		if *name == "" {
-			return NameCannotBeEmpty()
+		if err := validateName(*name); err != nil {
+			return err
 		}
+	}
+	if imgURL != nil && *imgURL != "" {
+		if err := validateImgURL(*imgURL); err != nil {
+			return err
+		}
+	}
+
+	if name != nil {
 		u.name = *name
+		u.markChanged(FieldName)
 	}
 	if imgURL != nil {
-		u.imgURL = imgURL
+		if *imgURL == "" {
+			u.imgURL = nil
+		} else {
+			u.imgURL = imgURL
+		}
+		u.markChanged(FieldImgURL)
+	}
+	return nil
+}
+
+// validateImgURL accepts absolute https URLs only. The URL is rendered by
+// other clients, so javascript:, data: and plaintext http: are refused.
+func validateImgURL(raw string) error {
+	if len(raw) > maxImgURLLength {
+		return InvalidImgURL()
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return InvalidImgURL()
 	}
 	return nil
 }
@@ -120,22 +220,34 @@ func (u *User) PasswordHash() (string, bool) {
 // passed ValidatePassword before being hashed.
 func (u *User) SetPasswordHash(hash string) {
 	u.passwordHash = &hash
+	u.markChanged(FieldPasswordHash)
 }
 
 // VerifyEmail records that the user proved ownership of the email.
 func (u *User) VerifyEmail() {
 	u.emailVerified = true
+	u.markChanged(FieldEmailVerified)
 }
 
 // RecordAccess stores the instant of the latest successful sign-in.
 func (u *User) RecordAccess(at time.Time) {
 	u.lastAccess = &at
+	u.markChanged(FieldLastAccess)
 }
 
 // ValidatePassword enforces the password policy on a plain password.
+//
+// The upper bound is the limit of bcrypt: it only reads the first 72 bytes,
+// so a longer password would be accepted with its tail ignored.
 func ValidatePassword(plain string) error {
 	if len(plain) < MinPasswordLength {
 		return PasswordTooShort()
+	}
+	if len(plain) > MaxPasswordBytes {
+		return PasswordTooLong()
+	}
+	if isCommonPassword(plain) {
+		return PasswordTooCommon()
 	}
 	return nil
 }

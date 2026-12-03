@@ -110,10 +110,21 @@ HTTP Request
 
 | Metodo | Path | Descricao |
 |---|---|---|
-| `POST` | `/auth/register` | Registro com bcrypt hash |
+| `POST` | `/auth/register` | Registro com bcrypt hash. Com `REQUIRE_EMAIL_VERIFICATION=true` responde 201 sem tokens ate o email ser confirmado |
 | `POST` | `/auth/login` | Login retorna JWT access + refresh token |
-| `POST` | `/auth/refresh` | Rotacao de refresh token com theft detection |
-| `POST` | `/auth/logout` | Blacklist do token + revoga refresh tokens |
+| `POST` | `/auth/refresh` | Rotacao de refresh token com theft detection (replay revoga todas as sessoes) |
+| `POST` | `/auth/logout` | Revoga o token atual, os refresh tokens e os access tokens de todos os dispositivos |
+| `GET` | `/auth/confirm-email?token=` | Pagina com um botao de confirmacao; nao altera nada |
+| `POST` | `/auth/confirm-email` | Confirma o email (`token` em JSON ou form) |
+| `POST` | `/auth/resend-verification` | Reenvia o link; sempre 202 |
+| `POST` | `/auth/forgot-password` | Sempre a mesma resposta, exista a conta ou nao |
+| `POST` | `/auth/change-password` | Troca a senha e encerra todas as sessoes |
+
+**Rate limit**: rotas de auth limitadas por IP e por conta (Redis). Respostas 429 trazem `Retry-After`.
+
+**Tokens de uso unico** (confirmacao de email, reset de senha) sao gravados como SHA-256; o valor bruto so existe no email.
+
+**Direitos** (admin, ativo, email verificado) sao lidos do banco a cada requisicao, nao do JWT.
 
 **Refresh tokens** armazenados no PostgreSQL com:
 - `family_id` para deteccao de roubo (family-based rotation)
@@ -122,7 +133,7 @@ HTTP Request
 
 **Auth middleware** dual-mode:
 - `Authorization: Bearer <token>` (mobile/API)
-- Cookie `access_token` httpOnly (web)
+- Cookie `access_token` httpOnly (web). Requisicoes que alteram estado via cookie precisam de `Origin`/`Referer` em `CORS_ALLOWED_ORIGINS`, `APP_BASE_URL` ou `FRONTEND_URL` (protecao CSRF).
 
 ### Health (`/healthz`, `/readyz`)
 
@@ -179,14 +190,37 @@ cp .env.example .env
 |---|---|---|
 | `SERVICE_NAME` | `boilerplate-api` | Nome do servico nos traces/logs |
 | `PORT` | `3000` | Porta HTTP |
-| `APP_ENV` | `development` | Ambiente |
-| `DATABASE_URL` | — | Connection string PostgreSQL |
+| `APP_ENV` | `production` | `development` ou `production`. Em producao TLS e obrigatorio para banco, Redis e SMTP |
+| `APP_BASE_URL` | `http://localhost:3000` | URL publica da API |
+| `FRONTEND_URL` | `APP_BASE_URL` | Destino dos links enviados por email |
+| `DATABASE_URL` | — | Connection string PostgreSQL (obrigatoria) |
+| `DATABASE_SSLMODE` | — | Sobrescreve o `sslmode`; vazio em producao = `require` |
 | `REDIS_URL` | `redis://localhost:6379/0` | Connection string Redis |
-| `JWT_ACCESS_SECRET` | — | Chave HMAC para access tokens |
-| `JWT_REFRESH_SECRET` | — | Chave HMAC para refresh tokens |
+| `REDIS_REQUIRE_TLS` | `true` em producao | Exige `rediss://` |
+| `JWT_ACCESS_SECRET` | — | Obrigatoria. >= 32 bytes, aleatoria, diferente da refresh |
+| `JWT_REFRESH_SECRET` | — | Obrigatoria. Mesmas regras |
+| `REQUIRE_EMAIL_VERIFICATION` | `true` | Sem sessao ate confirmar o email |
 | `SMTP_HOST` | `localhost` | Host SMTP para emails |
-| `SMTP_PORT` | `1025` | Porta SMTP |
+| `SMTP_PORT` | `1025` | Porta SMTP (465 = TLS implicito) |
+| `SMTP_REQUIRE_TLS` | `true` em producao | Recusa enviar sem TLS |
+| `SMTP_TIMEOUT_SEC` | `10` | Tempo maximo de um envio |
 | `EMAIL_FROM` | `noreply@example.com` | Remetente padrao |
+| `CORS_ALLOWED_ORIGINS` | vazio (CORS desligado) | Origens exatas, separadas por virgula. `*` e recusado |
+| `TRUSTED_PROXIES` | vazio | IPs/CIDRs dos proxies cujo `X-Forwarded-For` e aceito |
+| `HTTP_BODY_LIMIT_BYTES` | `1048576` | Tamanho maximo do corpo (tambem apos gzip) |
+| `HTTP_READ_TIMEOUT_SEC` / `HTTP_WRITE_TIMEOUT_SEC` / `HTTP_IDLE_TIMEOUT_SEC` | `15` / `30` / `60` | Timeouts do servidor |
+| `RATE_LIMIT_ENABLED` | `true` | Liga os limites |
+| `RATE_LIMIT_GLOBAL_MAX` | `300` | Requisicoes por minuto por IP |
+| `RATE_LIMIT_AUTH_MAX` | `10` | Requisicoes por minuto por IP nas rotas de auth |
+| `RATE_LIMIT_ACCOUNT_MAX` | `10` | Tentativas por conta a cada 15 min |
+| `PAYMENT_GATEWAY` | `stripe` | Gateway de pagamento |
+| `STRIPE_SECRET_KEY` / `STRIPE_WEBHOOK_SECRET` | — | Obrigatorias com `PAYMENT_GATEWAY=stripe` |
+| `ALLOWED_RETURN_ORIGINS` | origens de `APP_BASE_URL` e `FRONTEND_URL` | Destinos permitidos para `success_url`, `cancel_url` e `return_url` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | vazio (desligado) | Coletor OTLP |
+| `OTEL_EXPORTER_OTLP_INSECURE` | `false` | Permite endpoint `http://` |
+| `OTEL_TRACES_SAMPLER_ARG` | `1` | Fracao de traces amostrados (0..1) |
+
+O `docker-compose.yaml` tambem le `POSTGRES_PASSWORD`, `APP_DB_USER`, `APP_DB_PASSWORD`, `REDIS_PASSWORD` e `GRAFANA_ADMIN_PASSWORD` do ambiente ou do `.env`; sem elas o compose nao sobe.
 
 ---
 
@@ -195,8 +229,11 @@ cp .env.example .env
 ### Stack completa (recomendado)
 
 ```bash
+cp .env.example .env   # preencha os segredos (openssl rand -hex 32)
 docker compose up
 ```
+
+As portas escutam apenas em `127.0.0.1`. A API conecta com o role `APP_DB_USER` (sem permissao de DDL); o Flyway usa o dono do banco. O Grafana pede login (`admin` / `GRAFANA_ADMIN_PASSWORD`).
 
 | Servico | URL |
 |---|---|
@@ -210,7 +247,7 @@ docker compose up
 
 ```bash
 cp .env.example .env
-make migrate
+DB_PASSWORD=<senha do dono do banco> make migrate
 make run
 ```
 

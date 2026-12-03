@@ -31,6 +31,38 @@ type TokensOutput struct {
 type SessionOutput struct {
 	Account userscontract.Account
 	Tokens  TokensOutput
+	// PendingVerification is true when no session was opened because the
+	// email must be confirmed first; Tokens is then empty.
+	PendingVerification bool
+}
+
+// Policy is the sign-in policy of the deployment.
+type Policy struct {
+	// RequireEmailVerification withholds sessions from accounts that have
+	// not confirmed their email.
+	RequireEmailVerification bool
+}
+
+// sessionRevoker ends every session of a user: refresh tokens in the
+// database and access tokens through the blacklist.
+type sessionRevoker struct {
+	tokens        authprovider.TokenProvider
+	blacklist     authprovider.TokenBlacklist
+	refreshTokens authrepo.RefreshTokenRepository
+}
+
+// revokeRefreshTokens is the database part; run it in the transaction that
+// changes the credentials.
+func (r sessionRevoker) revokeRefreshTokens(ctx context.Context, userID int64, now time.Time) error {
+	return r.refreshTokens.RevokeAllForUser(ctx, userID, now)
+}
+
+// revokeAccessTokens rejects every access token of the user issued before now.
+func (r sessionRevoker) revokeAccessTokens(ctx context.Context, userID int64, now time.Time) error {
+	if err := r.blacklist.RevokeUser(ctx, userID, now, r.tokens.AccessTokenLifetime()); err != nil {
+		return authdomain.FailedToBlacklistToken()
+	}
+	return nil
 }
 
 // sessionIssuer signs a token pair for an account and tracks its refresh

@@ -30,10 +30,28 @@ func MissingUserIdentity() *errs.Error {
 	return errs.Errorf(errs.EUNAUTHORIZED, "missing user identity")
 }
 
+func InvalidName() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Name must have at most 100 characters and no control characters")
+}
+
+func PasswordTooCommon() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Password is too common")
+}
+
+func InvalidEmail() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Invalid email address")
+}
+
+func InvalidImgURL() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "img_url must be an https URL")
+}
+
 // Duplication (per RESEARCH F-05 — "email already exists" → EDUPLICATION)
 
-func EmailTaken(email string) *errs.Error {
-	return errs.Errorf(errs.EDUPLICATION, "email %s already in use", email)
+// EmailTaken does not repeat the address: error messages are logged and
+// recorded on spans, and an email is personal data.
+func EmailTaken() *errs.Error {
+	return errs.Errorf(errs.EDUPLICATION, "email already in use")
 }
 
 // Not found
@@ -44,7 +62,11 @@ func UserNotFound() *errs.Error {
 
 // Credentials
 
-const MinPasswordLength = 8
+const (
+	MinPasswordLength = 8
+	// MaxPasswordBytes is the longest password bcrypt hashes in full.
+	MaxPasswordBytes = 72
+)
 
 func MissingRegistrationFields() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "Name, email and password are required")
@@ -54,8 +76,16 @@ func PasswordTooShort() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "Password must be at least 8 characters")
 }
 
+func PasswordTooLong() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "Password must be at most 72 bytes")
+}
+
 func NewPasswordTooShort() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "New password must be at least 8 characters")
+}
+
+func NewPasswordTooLong() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "New password must be at most 72 bytes")
 }
 
 func InvalidCredentials() *errs.Error {

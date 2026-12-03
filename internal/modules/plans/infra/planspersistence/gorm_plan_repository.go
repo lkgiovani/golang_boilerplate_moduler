@@ -9,6 +9,7 @@ import (
 	"golang_boilerplate_module/internal/shared/infra/persistence"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GORMPlanRepository implements plansrepo.PlanRepository using GORM.
@@ -54,12 +55,24 @@ func (r *GORMPlanRepository) GetBySlug(ctx context.Context, slug string) (*plans
 	return r.first(ctx, "plans.PlanRepository.GetBySlug", "slug = ?", slug)
 }
 
-func (r *GORMPlanRepository) first(ctx context.Context, op, query string, args ...any) (plan *plansdomain.Plan, err error) {
+func (r *GORMPlanRepository) LockByID(ctx context.Context, id int64) (*plansdomain.Plan, error) {
+	return r.find(ctx, "plans.PlanRepository.LockByID", true, "id = ?", id)
+}
+
+func (r *GORMPlanRepository) first(ctx context.Context, op, query string, args ...any) (*plansdomain.Plan, error) {
+	return r.find(ctx, op, false, query, args...)
+}
+
+func (r *GORMPlanRepository) find(ctx context.Context, op string, lock bool, query string, args ...any) (plan *plansdomain.Plan, err error) {
 	ctx, end := persistence.Trace(ctx, op)
 	defer end(&err)
 
 	var model planModel
-	dbErr := persistence.Conn(ctx, r.db).Where(query, args...).First(&model).Error
+	db := persistence.Conn(ctx, r.db)
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	dbErr := db.Where(query, args...).First(&model).Error
 	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, plansdomain.PlanNotFound()
 	}

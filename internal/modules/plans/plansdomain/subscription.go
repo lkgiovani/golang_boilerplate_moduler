@@ -58,9 +58,14 @@ type Subscription struct {
 	cancelAtPeriodEnd     bool
 	canceledAt            *time.Time
 	trialEnd              *time.Time
+	lastEventAt           *time.Time
 	createdAt             time.Time
 	updatedAt             *time.Time
 }
+
+// CheckoutLifetime is how long a pending checkout blocks a new one. Gateway
+// checkout sessions expire within this time.
+const CheckoutLifetime = 24 * time.Hour
 
 // SubscriptionSnapshot is the persisted state of a Subscription.
 type SubscriptionSnapshot struct {
@@ -77,6 +82,7 @@ type SubscriptionSnapshot struct {
 	CancelAtPeriodEnd     bool
 	CanceledAt            *time.Time
 	TrialEnd              *time.Time
+	LastEventAt           *time.Time
 	CreatedAt             time.Time
 	UpdatedAt             *time.Time
 }
@@ -106,7 +112,7 @@ func RestoreSubscription(s SubscriptionSnapshot) *Subscription {
 		checkoutSessionID: s.CheckoutSessionID,
 		gatewayName:       s.GatewayName, currentPeriodStart: s.CurrentPeriodStart, currentPeriodEnd: s.CurrentPeriodEnd,
 		cancelAtPeriodEnd: s.CancelAtPeriodEnd, canceledAt: s.CanceledAt, trialEnd: s.TrialEnd,
-		createdAt: s.CreatedAt, updatedAt: s.UpdatedAt,
+		lastEventAt: s.LastEventAt, createdAt: s.CreatedAt, updatedAt: s.UpdatedAt,
 	}
 }
 
@@ -118,11 +124,12 @@ func (s *Subscription) Snapshot() SubscriptionSnapshot {
 		CheckoutSessionID: s.checkoutSessionID,
 		GatewayName:       s.gatewayName, CurrentPeriodStart: s.currentPeriodStart, CurrentPeriodEnd: s.currentPeriodEnd,
 		CancelAtPeriodEnd: s.cancelAtPeriodEnd, CanceledAt: s.canceledAt, TrialEnd: s.trialEnd,
-		CreatedAt: s.createdAt, UpdatedAt: s.updatedAt,
+		LastEventAt: s.lastEventAt, CreatedAt: s.createdAt, UpdatedAt: s.updatedAt,
 	}
 }
 
 func (s *Subscription) ID() int64                  { return s.id }
+func (s *Subscription) UserID() int64              { return s.userID }
 func (s *Subscription) PlanID() int64              { return s.planID }
 func (s *Subscription) Status() SubscriptionStatus { return s.status }
 
@@ -142,9 +149,48 @@ func (s *Subscription) GatewayCustomerID() (string, bool) {
 	return *s.gatewayCustomerID, true
 }
 
-// Activate records that the checkout completed. The gateway subscription
-// reference is attached when the gateway reports one.
+// AcceptEvent decides whether a gateway event that happened at occurredAt
+// may still change the subscription, and records it as the latest one.
+//
+// Gateways deliver events at least once and in no particular order. An
+// event older than the last one applied describes a past state: applying
+// it would, for example, turn a canceled subscription back to active. A
+// zero occurredAt means the gateway did not say; it is accepted.
+func (s *Subscription) AcceptEvent(occurredAt time.Time) bool {
+	if occurredAt.IsZero() {
+		return true
+	}
+	if s.lastEventAt != nil && occurredAt.Before(*s.lastEventAt) {
+		return false
+	}
+	at := occurredAt
+	s.lastEventAt = &at
+	return true
+}
+
+// IsCanceled reports whether the subscription ended. A canceled
+// subscription never comes back: a new checkout creates a new one.
+func (s *Subscription) IsCanceled() bool { return s.status == StatusCanceled }
+
+// CheckoutPending reports whether this is a checkout still in progress at now.
+func (s *Subscription) CheckoutPending(now time.Time) bool {
+	return s.status == StatusIncomplete && now.Sub(s.createdAt) < CheckoutLifetime
+}
+
+// Abandon closes a checkout that was never completed.
+func (s *Subscription) Abandon() {
+	if s.status == StatusIncomplete {
+		s.status = StatusExpired
+	}
+}
+
+// Activate records that the checkout was paid. The gateway subscription
+// reference is attached when the gateway reports one. A canceled
+// subscription stays canceled.
 func (s *Subscription) Activate(gatewaySubscriptionID string) {
+	if s.IsCanceled() {
+		return
+	}
 	s.status = StatusActive
 	if gatewaySubscriptionID != "" {
 		s.gatewaySubscriptionID = &gatewaySubscriptionID
@@ -154,6 +200,9 @@ func (s *Subscription) Activate(gatewaySubscriptionID string) {
 // ConfirmPayment records a paid invoice: the subscription is active for the
 // reported billing period.
 func (s *Subscription) ConfirmPayment(periodStart, periodEnd *time.Time) {
+	if s.isClosed() {
+		return
+	}
 	s.status = StatusActive
 	if periodStart != nil {
 		s.currentPeriodStart = periodStart
@@ -165,16 +214,26 @@ func (s *Subscription) ConfirmPayment(periodStart, periodEnd *time.Time) {
 
 // MarkPastDue records a failed payment.
 func (s *Subscription) MarkPastDue() {
+	if s.isClosed() {
+		return
+	}
 	s.status = StatusPastDue
 }
 
 // SyncFromGateway mirrors a subscription update reported by the gateway.
-// An empty status means the gateway did not report one.
+// An empty status means the gateway did not report one. A closed
+// subscription only follows the gateway into "canceled".
 func (s *Subscription) SyncFromGateway(status SubscriptionStatus, cancelAtPeriodEnd bool) error {
-	if status != "" {
-		if !status.Valid() {
-			return InvalidSubscriptionStatus(string(status))
+	if status != "" && !status.Valid() {
+		return InvalidSubscriptionStatus(string(status))
+	}
+	if s.isClosed() {
+		if status == StatusCanceled {
+			s.status = StatusCanceled
 		}
+		return nil
+	}
+	if status != "" {
 		s.status = status
 	}
 	s.cancelAtPeriodEnd = cancelAtPeriodEnd
@@ -187,4 +246,9 @@ func (s *Subscription) Cancel(now time.Time) {
 	if s.canceledAt == nil {
 		s.canceledAt = &now
 	}
+}
+
+// isClosed: canceled, or a checkout that expired without being paid.
+func (s *Subscription) isClosed() bool {
+	return s.status == StatusCanceled || s.status == StatusExpired
 }

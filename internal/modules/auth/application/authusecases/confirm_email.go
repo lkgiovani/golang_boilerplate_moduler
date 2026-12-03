@@ -39,7 +39,7 @@ func (uc *ConfirmEmailUseCase) Execute(ctx context.Context, input ConfirmEmailIn
 	}
 
 	err := uc.tx.WithinTx(ctx, func(ctx context.Context) error {
-		token, err := uc.verifications.LockEmailToken(ctx, input.Token)
+		token, err := uc.verifications.LockEmailToken(ctx, authdomain.HashToken(input.Token))
 		if errs.IsNotFound(err) {
 			return authdomain.InvalidOrExpiredVerificationToken()
 		}

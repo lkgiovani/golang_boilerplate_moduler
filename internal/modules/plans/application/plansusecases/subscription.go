@@ -2,6 +2,8 @@ package plansusecases
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
@@ -46,14 +48,18 @@ type CancelSubscriptionInput struct {
 
 // CancelSubscriptionUseCase cancels the user's active subscription at the
 // gateway and locally.
+//
+// The gateway is canceled first. If that fails nothing changes locally:
+// canceling only here would show the user a canceled subscription while the
+// gateway keeps charging the card.
 type CancelSubscriptionUseCase struct {
 	subscriptions plansrepo.SubscriptionRepository
 	gateway       plansprovider.PaymentGateway
-	logger        providers.LoggerProvider
+	tx            providers.TxManager
 }
 
-func NewCancelSubscriptionUseCase(subscriptions plansrepo.SubscriptionRepository, gateway plansprovider.PaymentGateway, logger providers.LoggerProvider) usecase.UseCase[CancelSubscriptionInput, usecase.None] {
-	return &CancelSubscriptionUseCase{subscriptions: subscriptions, gateway: gateway, logger: logger}
+func NewCancelSubscriptionUseCase(subscriptions plansrepo.SubscriptionRepository, gateway plansprovider.PaymentGateway, tx providers.TxManager) usecase.UseCase[CancelSubscriptionInput, usecase.None] {
+	return &CancelSubscriptionUseCase{subscriptions: subscriptions, gateway: gateway, tx: tx}
 }
 
 func (uc *CancelSubscriptionUseCase) Execute(ctx context.Context, input CancelSubscriptionInput) (usecase.None, error) {
@@ -63,15 +69,20 @@ func (uc *CancelSubscriptionUseCase) Execute(ctx context.Context, input CancelSu
 	}
 
 	if gatewaySubID, ok := sub.GatewaySubscriptionID(); ok {
-		// The gateway may have canceled it already: the local cancellation proceeds anyway.
 		if err := uc.gateway.CancelSubscription(ctx, gatewaySubID); err != nil {
-			uc.logger.WithContext(ctx).Warn("failed to cancel gateway subscription",
-				"subscriptionId", sub.ID(), "gatewaySubscriptionId", gatewaySubID, "error", err.Error())
+			return usecase.None{}, failed(plansdomain.FailedToCancelSubscription(), err)
 		}
 	}
 
-	sub.Cancel(time.Now())
-	_, err = uc.subscriptions.Save(ctx, sub)
+	err = uc.tx.WithinTx(ctx, func(ctx context.Context) error {
+		locked, err := uc.subscriptions.LockByID(ctx, sub.ID())
+		if err != nil {
+			return err
+		}
+		locked.Cancel(time.Now())
+		_, err = uc.subscriptions.Save(ctx, locked)
+		return err
+	})
 	return usecase.None{}, err
 }
 
@@ -171,13 +182,17 @@ type CreateBillingPortalOutput struct {
 type CreateBillingPortalUseCase struct {
 	subscriptions plansrepo.SubscriptionRepository
 	gateway       plansprovider.PaymentGateway
+	returnURLs    ReturnURLPolicy
 }
 
-func NewCreateBillingPortalUseCase(subscriptions plansrepo.SubscriptionRepository, gateway plansprovider.PaymentGateway) usecase.UseCase[CreateBillingPortalInput, CreateBillingPortalOutput] {
-	return &CreateBillingPortalUseCase{subscriptions: subscriptions, gateway: gateway}
+func NewCreateBillingPortalUseCase(subscriptions plansrepo.SubscriptionRepository, gateway plansprovider.PaymentGateway, returnURLs ReturnURLPolicy) usecase.UseCase[CreateBillingPortalInput, CreateBillingPortalOutput] {
+	return &CreateBillingPortalUseCase{subscriptions: subscriptions, gateway: gateway, returnURLs: returnURLs}
 }
 
 func (uc *CreateBillingPortalUseCase) Execute(ctx context.Context, input CreateBillingPortalInput) (CreateBillingPortalOutput, error) {
+	if err := uc.returnURLs.Check(input.ReturnURL); err != nil {
+		return CreateBillingPortalOutput{}, err
+	}
 	sub, err := uc.subscriptions.GetActiveByUserID(ctx, input.UserID)
 	if err != nil {
 		return CreateBillingPortalOutput{}, err
@@ -221,16 +236,36 @@ func NewRefundPaymentUseCase(subscriptions plansrepo.SubscriptionRepository, gat
 	return &RefundPaymentUseCase{subscriptions: subscriptions, gateway: gateway}
 }
 
+// The charge must belong to the customer billed by the subscription: the
+// subscription id in the route is not just a label, it bounds what can be
+// refunded.
 func (uc *RefundPaymentUseCase) Execute(ctx context.Context, input RefundPaymentInput) (RefundPaymentOutput, error) {
-	if _, err := uc.subscriptions.GetByID(ctx, input.SubscriptionID); err != nil {
+	if input.ChargeID == "" {
+		return RefundPaymentOutput{}, plansdomain.MissingChargeID()
+	}
+	sub, err := uc.subscriptions.GetByID(ctx, input.SubscriptionID)
+	if err != nil {
 		return RefundPaymentOutput{}, err
 	}
+	customerID, ok := sub.GatewayCustomerID()
+	if !ok {
+		return RefundPaymentOutput{}, plansdomain.CustomerNotFoundInGateway()
+	}
 
+	amount := "full"
+	if input.AmountCents != nil {
+		amount = fmt.Sprint(*input.AmountCents)
+	}
 	result, err := uc.gateway.RefundPayment(ctx, plansprovider.RefundInput{
-		ChargeID:    input.ChargeID,
-		AmountCents: input.AmountCents,
-		Reason:      input.Reason,
+		ChargeID:       input.ChargeID,
+		CustomerID:     customerID,
+		AmountCents:    input.AmountCents,
+		Reason:         input.Reason,
+		IdempotencyKey: fmt.Sprintf("refund:%d:%s:%s", sub.ID(), input.ChargeID, amount),
 	})
+	if errors.Is(err, plansprovider.ErrChargeNotOwned) {
+		return RefundPaymentOutput{}, plansdomain.ChargeNotInSubscription()
+	}
 	if err != nil {
 		return RefundPaymentOutput{}, failed(plansdomain.FailedToRefundPayment(), err)
 	}

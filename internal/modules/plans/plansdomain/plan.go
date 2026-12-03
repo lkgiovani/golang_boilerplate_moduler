@@ -198,6 +198,18 @@ func (p *Plan) Apply(c PlanChanges) error {
 	return nil
 }
 
+// Active reports whether the plan is on the catalog.
+func (p *Plan) Active() bool { return p.active }
+
+// EnsureAvailable rejects plans taken off the catalog: they can no longer
+// be viewed publicly nor subscribed to.
+func (p *Plan) EnsureAvailable() error {
+	if !p.active {
+		return PlanNotFound()
+	}
+	return nil
+}
+
 // Deactivate takes the plan off the catalog (soft delete).
 func (p *Plan) Deactivate() {
 	p.active = false

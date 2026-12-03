@@ -9,10 +9,10 @@ import (
 )
 
 func TestUsersDomainErrors(t *testing.T) {
-	if got := usersdomain.EmailTaken("a@b.com"); got.Code != errs.EDUPLICATION {
+	if got := usersdomain.EmailTaken(); got.Code != errs.EDUPLICATION {
 		t.Errorf("EmailTaken code: got %q, want %q", got.Code, errs.EDUPLICATION)
-	} else if !strings.Contains(got.Message, "a@b.com") {
-		t.Errorf("EmailTaken message missing email: %q", got.Message)
+	} else if strings.Contains(got.Message, "@") {
+		t.Errorf("EmailTaken message must not carry an address (it is logged): %q", got.Message)
 	}
 	if got := usersdomain.UserNotFound(); got.Code != errs.ENOTFOUND {
 		t.Errorf("UserNotFound: got %q", got.Code)

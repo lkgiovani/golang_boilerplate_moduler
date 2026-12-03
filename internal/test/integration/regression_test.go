@@ -49,7 +49,7 @@ var stripeSignature = map[string]string{"Stripe-Signature": "whsec_valid_test"}
 // replays condemn the family, so not even the winner's new token survives.
 func TestRegression_RefreshTokenIsExchangedOnce(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
-	reg := registerUser(t, "Race", "race@example.com", "password123")
+	reg := registerUser(t, "Race", "race@example.com", "s3cure-Pass-123")
 	body := fmt.Sprintf(`{"refresh_token":%q}`, reg.TokenPair.RefreshToken)
 
 	const n = 20
@@ -179,12 +179,24 @@ func TestRegression_CheckoutActivatesThePaidPlan(t *testing.T) {
 	planB := seedPlan(t, "plan-b", "price_b")
 	token, userID := createUserToken(t, "two-checkouts@example.com")
 
-	for _, checkout := range []struct{ slug, session string }{{"plan-a", "cs_a"}, {"plan-b", "cs_b"}} {
-		mockGateway.NextCheckoutSessionID = checkout.session
-		body := fmt.Sprintf(`{"plan_slug":%q,"success_url":"http://x/s","cancel_url":"http://x/c"}`, checkout.slug)
-		if status, raw := send(t, http.MethodPost, "/api/subscriptions/checkout", body, token, nil); status != http.StatusOK {
-			t.Fatalf("checkout %s: %d %s", checkout.slug, status, raw)
-		}
+	checkout := func(slug, session string) (int, string) {
+		mockGateway.NextCheckoutSessionID = session
+		body := fmt.Sprintf(`{"plan_slug":%q,"success_url":"http://x/s","cancel_url":"http://x/c"}`, slug)
+		return send(t, http.MethodPost, "/api/subscriptions/checkout", body, token, nil)
+	}
+	if status, raw := checkout("plan-a", "cs_a"); status != http.StatusOK {
+		t.Fatalf("checkout plan-a: %d %s", status, raw)
+	}
+	// One checkout at a time: a second one while the first is open is refused.
+	if status, raw := checkout("plan-b", "cs_b"); status != http.StatusConflict {
+		t.Fatalf("second checkout while one is pending: expected 409, got %d %s", status, raw)
+	}
+	// Once the first session is past its lifetime, a new checkout replaces it.
+	if _, err := db.Exec(`UPDATE subscriptions SET created_at = NOW() - INTERVAL '25 hours' WHERE user_id = $1`, userID); err != nil {
+		t.Fatalf("age checkout: %v", err)
+	}
+	if status, raw := checkout("plan-b", "cs_b"); status != http.StatusOK {
+		t.Fatalf("checkout plan-b: %d %s", status, raw)
 	}
 
 	var customer string
@@ -237,7 +249,7 @@ func TestRegression_UsersAdminEndpointsRequireAdmin(t *testing.T) {
 // Three replays of a stolen refresh token within the policy window block the account.
 func TestRegression_RepeatedTokenReplayBlocksAccount(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
-	const email, password = "replay@example.com", "password123"
+	const email, password = "replay@example.com", "s3cure-Pass-123"
 	registerUser(t, "Replay", email, password)
 
 	for i := 0; i < 3; i++ {

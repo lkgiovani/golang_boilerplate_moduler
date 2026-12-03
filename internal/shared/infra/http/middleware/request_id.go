@@ -13,10 +13,31 @@ import (
 
 const loggerLocalsKey = "logger"
 
+// maxRequestIDLength bounds the request id accepted from the client.
+const maxRequestIDLength = 64
+
+// validRequestID reports whether a client-supplied request id is safe to
+// echo in a response header and to write to the logs: a short token with no
+// control characters, spaces or separators.
+func validRequestID(id string) bool {
+	if id == "" || len(id) > maxRequestIDLength {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func RequestID(rootLogger providers.LoggerProvider) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		reqID := c.Get("X-Request-ID")
-		if reqID == "" {
+		if !validRequestID(reqID) {
 			reqID = uuid.NewString()
 		}
 

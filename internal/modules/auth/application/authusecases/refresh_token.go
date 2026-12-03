@@ -29,6 +29,8 @@ type RefreshTokenUseCase struct {
 	tokens        authprovider.TokenProvider
 	refreshTokens authrepo.RefreshTokenRepository
 	sessions      sessionIssuer
+	revoker       sessionRevoker
+	policy        Policy
 	tx            providers.TxManager
 	logger        providers.LoggerProvider
 }
@@ -38,7 +40,9 @@ func NewRefreshTokenUseCase(
 	blocks securitycontract.BlockChecker,
 	reporter securitycontract.ActivityReporter,
 	tokens authprovider.TokenProvider,
+	blacklist authprovider.TokenBlacklist,
 	refreshTokens authrepo.RefreshTokenRepository,
+	policy Policy,
 	tx providers.TxManager,
 	logger providers.LoggerProvider,
 ) usecase.UseCase[RefreshTokenInput, TokensOutput] {
@@ -49,6 +53,8 @@ func NewRefreshTokenUseCase(
 		tokens:        tokens,
 		refreshTokens: refreshTokens,
 		sessions:      sessionIssuer{tokens: tokens, refreshTokens: refreshTokens},
+		revoker:       sessionRevoker{tokens: tokens, blacklist: blacklist, refreshTokens: refreshTokens},
+		policy:        policy,
 		tx:            tx,
 		logger:        logger,
 	}
@@ -97,6 +103,14 @@ func (uc *RefreshTokenUseCase) Execute(ctx context.Context, input RefreshTokenIn
 		if err != nil {
 			return err
 		}
+		// A disabled account keeps no session: its refresh tokens die here
+		// instead of rotating forever.
+		if !account.Active {
+			return authdomain.AccountDisabled()
+		}
+		if uc.policy.RequireEmailVerification && !account.EmailVerified {
+			return authdomain.EmailNotVerified()
+		}
 		if err := ensureNotBlocked(ctx, uc.blocks, account.ID); err != nil {
 			return err
 		}
@@ -112,6 +126,11 @@ func (uc *RefreshTokenUseCase) Execute(ctx context.Context, input RefreshTokenIn
 	}
 
 	if replay != nil {
+		// The thief may already hold an access token of the family: reject
+		// every access token issued so far. Other devices refresh again.
+		if err := uc.revoker.revokeAccessTokens(ctx, replay.userID, now); err != nil {
+			uc.logger.WithContext(ctx).Error("failed to revoke access tokens after a refresh token replay", "userId", replay.userID)
+		}
 		uc.reportReplay(ctx, replay, input.Client)
 		return TokensOutput{}, authdomain.TokenReuseDetected()
 	}

@@ -5,10 +5,13 @@ import (
 
 	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/shared/domain/providers"
+	"golang_boilerplate_module/internal/shared/infra/http/middleware"
 	"golang_boilerplate_module/internal/shared/infra/persistence"
+	"golang_boilerplate_module/internal/shared/infra/providers/background"
 	"golang_boilerplate_module/internal/shared/infra/providers/cache"
 	"golang_boilerplate_module/internal/shared/infra/providers/email"
 	zaplogger "golang_boilerplate_module/internal/shared/infra/providers/logger"
+	"golang_boilerplate_module/internal/shared/infra/providers/ratelimit"
 	"golang_boilerplate_module/internal/shared/infra/telemetry"
 
 	"go.uber.org/fx"
@@ -32,6 +35,10 @@ var Module = fx.Module("shared",
 			email.NewSMTPEmailProvider,
 			fx.As(new(providers.EmailProvider)),
 		),
+		ratelimit.NewRateLimiter,
+		middleware.NewRateLimits,
+		background.NewRunner,
+		func(runner *background.Runner) providers.BackgroundRunner { return runner },
 	),
 	fx.Invoke(registerOTELLifecycle),
 	fx.Invoke(persistence.RegisterRedisLifecycle),

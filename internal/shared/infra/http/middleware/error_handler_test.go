@@ -134,7 +134,10 @@ func TestErrorHandler_UnknownError(t *testing.T) {
 func TestErrorHandler_ReportableLogs(t *testing.T) {
 	logger := &recordingLogger{}
 	app := buildApp(logger, &errs.Error{Code: errs.EINTERNAL, Message: "boom", Reportable: true})
-	_, _ = doRequest(t, app)
+	_, body := doRequest(t, app)
+	if body.Message == "boom" {
+		t.Errorf("internal message returned to the client: %q", body.Message)
+	}
 	if logger.errorCalls != 1 {
 		t.Errorf("errorCalls = %d, want 1", logger.errorCalls)
 	}
@@ -168,11 +171,85 @@ func TestErrorHandler_WrappedCauseNotLeaked(t *testing.T) {
 	wrapped.Reportable = true
 	app := buildApp(&recordingLogger{}, wrapped)
 	_, body := doRequest(t, app)
-	if body.Message != "operation failed" {
-		t.Errorf("message = %q, want %q", body.Message, "operation failed")
-	}
 	if strings.Contains(body.Message, "secret") {
 		t.Errorf("T-8-01 violation: Cause leaked into body: %q", body.Message)
+	}
+	if body.Message != "Internal server error" {
+		t.Errorf("message = %q, want the generic internal error message", body.Message)
+	}
+}
+
+// The message of an internal error names the component that failed
+// ("refresh_token_repository.Add failed", "db operation on User failed").
+// It is logged, never returned.
+func TestErrorHandler_InternalMessageNotLeaked(t *testing.T) {
+	logger := &recordingLogger{}
+	e := errs.Wrap(errs.EINTERNAL, errors.New("pq: relation missing"), "refresh_token_repository.Add failed")
+	e.Reportable = true
+	app := buildApp(logger, e)
+
+	status, body := doRequest(t, app)
+	if status != 500 {
+		t.Fatalf("status = %d, want 500", status)
+	}
+	if body.Message != "Internal server error" {
+		t.Errorf("message = %q, want the generic internal error message", body.Message)
+	}
+	if strings.Contains(body.Message, "repository") {
+		t.Errorf("component name leaked into body: %q", body.Message)
+	}
+	if logger.lastMsg != "refresh_token_repository.Add failed" {
+		t.Errorf("logged message = %q, want the real one", logger.lastMsg)
+	}
+}
+
+func TestErrorHandler_ServerErrorsHaveFixedMessages(t *testing.T) {
+	cases := []struct {
+		code        errs.Code
+		wantStatus  int
+		wantMessage string
+	}{
+		{errs.EUNAVAILABLE, 503, "Service temporarily unavailable"},
+		{errs.ETIMEOUT, 504, "Request timed out"},
+		{errs.EINTERNAL, 500, "Internal server error"},
+	}
+	for _, tc := range cases {
+		app := buildApp(&recordingLogger{}, errs.Errorf(tc.code, "users table operation failed"))
+		status, body := doRequest(t, app)
+		if status != tc.wantStatus {
+			t.Errorf("code %q: status = %d, want %d", tc.code, status, tc.wantStatus)
+		}
+		if body.Message != tc.wantMessage {
+			t.Errorf("code %q: message = %q, want %q", tc.code, body.Message, tc.wantMessage)
+		}
+	}
+}
+
+// Client errors raised by the framework keep their own status: a body over
+// the limit is 413 and a wrong method is 405, not 500.
+func TestErrorHandler_FrameworkClientErrorsKeepStatus(t *testing.T) {
+	cases := []struct {
+		err       *fiber.Error
+		wantLabel string
+	}{
+		{fiber.ErrRequestEntityTooLarge, "Request Entity Too Large"},
+		{fiber.ErrMethodNotAllowed, "Method Not Allowed"},
+		{fiber.ErrUnsupportedMediaType, "Unsupported Media Type"},
+		{fiber.NewError(fiber.StatusBadRequest, "raw parser detail"), "Bad Request"},
+	}
+	for _, tc := range cases {
+		logger := &recordingLogger{}
+		app := buildApp(logger, tc.err)
+		status, body := doRequest(t, app)
+		if status != tc.err.Code {
+			t.Errorf("fiber %d: status = %d, want it unchanged", tc.err.Code, status)
+		}
+		if body.Error != tc.wantLabel || body.Message != tc.wantLabel {
+			t.Errorf("fiber %d: body = %+v, want label and message %q", tc.err.Code, body, tc.wantLabel)
+		}
+		if logger.errorCalls != 0 {
+			t.Errorf("fiber %d: a client error must not be logged as a server error", tc.err.Code)
+		}
 	}
 }
 

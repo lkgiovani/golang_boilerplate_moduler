@@ -75,26 +75,26 @@ func (uc *HandleWebhookUseCase) Execute(ctx context.Context, input HandleWebhook
 func (uc *HandleWebhookUseCase) apply(ctx context.Context, gatewayName string, evt *plansprovider.PaymentEvent) error {
 	switch evt.Type {
 	case plansprovider.PaymentEventCheckoutCompleted:
-		return uc.onSubscription(ctx, uc.byCheckout(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, evt.OccurredAt, uc.byCheckout(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			sub.Activate(evt.GatewaySubscriptionRef)
 			return nil
 		})
 	case plansprovider.PaymentEventPaymentSucceeded:
-		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, evt.OccurredAt, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			sub.ConfirmPayment(evt.CurrentPeriodStart, evt.CurrentPeriodEnd)
 			return nil
 		})
 	case plansprovider.PaymentEventPaymentFailed:
-		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, evt.OccurredAt, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			sub.MarkPastDue()
 			return nil
 		})
 	case plansprovider.PaymentEventSubscriptionUpdated:
-		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, evt.OccurredAt, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			return sub.SyncFromGateway(evt.Status, evt.CancelAtPeriodEnd)
 		})
 	case plansprovider.PaymentEventSubscriptionCanceled:
-		return uc.onSubscription(ctx, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
+		return uc.onSubscription(ctx, evt.OccurredAt, uc.byGatewaySubscription(gatewayName, evt), func(sub *plansdomain.Subscription) error {
 			sub.Cancel(time.Now())
 			return nil
 		})
@@ -143,9 +143,9 @@ func (uc *HandleWebhookUseCase) byGatewaySubscription(gatewayName string, evt *p
 }
 
 // onSubscription loads the subscription an event refers to, applies the
-// change and saves it. Events about subscriptions this system does not know
+// change and saves it. Events older than the last one applied are skipped. Events about subscriptions this system does not know
 // are acknowledged: retrying would never make them appear.
-func (uc *HandleWebhookUseCase) onSubscription(ctx context.Context, find subscriptionLookup, change func(*plansdomain.Subscription) error) error {
+func (uc *HandleWebhookUseCase) onSubscription(ctx context.Context, occurredAt time.Time, find subscriptionLookup, change func(*plansdomain.Subscription) error) error {
 	if find == nil {
 		return nil
 	}
@@ -156,6 +156,16 @@ func (uc *HandleWebhookUseCase) onSubscription(ctx context.Context, find subscri
 	}
 	if err != nil {
 		return err
+	}
+	// Reload under a row lock: two events about the same subscription (or
+	// an event and a user cancellation) must not overwrite each other.
+	sub, err = uc.subscriptions.LockByID(ctx, sub.ID())
+	if err != nil {
+		return err
+	}
+	if !sub.AcceptEvent(occurredAt) {
+		uc.logger.WithContext(ctx).Info("stale gateway event ignored", "subscriptionId", sub.ID())
+		return nil
 	}
 	if err := change(sub); err != nil {
 		return err

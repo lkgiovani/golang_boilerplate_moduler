@@ -3,6 +3,7 @@ package providerstest
 
 import (
 	"context"
+	"time"
 
 	"golang_boilerplate_module/internal/shared/domain/providers"
 )
@@ -25,7 +26,24 @@ func (InlineTx) WithinTx(ctx context.Context, fn func(ctx context.Context) error
 	return fn(ctx)
 }
 
+// InlineRunner is a BackgroundRunner that runs the task before returning, so
+// use case unit tests can assert on its effects.
+type InlineRunner struct{}
+
+func (InlineRunner) Go(ctx context.Context, _ string, task func(ctx context.Context) error) {
+	_ = task(ctx)
+}
+
+// OpenLimiter is a RateLimiter that never rejects.
+type OpenLimiter struct{}
+
+func (OpenLimiter) Allow(context.Context, string, int, time.Duration) (providers.RateLimitResult, error) {
+	return providers.RateLimitResult{Allowed: true}, nil
+}
+
 var (
-	_ providers.LoggerProvider = NopLogger{}
-	_ providers.TxManager      = InlineTx{}
+	_ providers.LoggerProvider   = NopLogger{}
+	_ providers.TxManager        = InlineTx{}
+	_ providers.BackgroundRunner = InlineRunner{}
+	_ providers.RateLimiter      = OpenLimiter{}
 )

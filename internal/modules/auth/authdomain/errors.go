@@ -82,7 +82,18 @@ func MissingTokenIdentity() *errs.Error {
 	return errs.Errorf(errs.EUNAUTHORIZED, "missing token identity")
 }
 
+func AccountDisabled() *errs.Error {
+	return errs.Errorf(errs.EUNAUTHORIZED, "account disabled")
+}
+
 // Forbidden (EFORBIDDEN = 403)
+
+// EmailNotVerified is returned at sign-in while REQUIRE_EMAIL_VERIFICATION
+// is on and the account has not confirmed its email. It is only returned
+// after the password was verified, so it does not reveal accounts.
+func EmailNotVerified() *errs.Error {
+	return errs.Errorf(errs.EFORBIDDEN, "email not verified")
+}
 
 // AccountBlocked is returned while the account is under a security block.
 func AccountBlocked(reason string) *errs.Error {

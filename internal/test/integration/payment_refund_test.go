@@ -51,7 +51,37 @@ func TestRefund_AdminHappyPath(t *testing.T) {
 		t.Errorf("expected refund_id=re_expected, got %v", payload["refund_id"])
 	}
 	if !mockGateway.RefundPaymentCalled {
-		t.Error("expected gateway.RefundPayment to be called")
+		t.Fatal("expected gateway.RefundPayment to be called")
+	}
+	// The gateway must check the charge against the subscription's customer.
+	if in := mockGateway.RefundPaymentLastInput; in.CustomerID != "cus_refund" || in.IdempotencyKey == "" {
+		t.Errorf("refund must carry the subscription customer and an idempotency key: %+v", in)
+	}
+}
+
+// TestRefund_ChargeOfAnotherCustomer: the subscription id in the path bounds
+// which charges can be refunded.
+func TestRefund_ChargeOfAnotherCustomer(t *testing.T) {
+	t.Cleanup(func() { truncatePlans(t); truncateUsers(t) })
+	resetMockGateway(t)
+
+	adminToken := createAdminToken(t)
+	_, userID := createUserToken(t, "refund-other@example.com")
+	planID := seedPlan(t, "refund-other", "price_other")
+	subID := seedActiveSubscription(t, userID, planID, "cus_owner", "sub_owner")
+	mockGateway.RefundPaymentErr = plansprovider.ErrChargeNotOwned
+
+	body, _ := json.Marshal(map[string]any{"charge_id": "ch_of_someone_else"})
+	req, _ := http.NewRequest(http.MethodPost, fmt.Sprintf("/api/subscriptions/%d/refund", subID), bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := request(req)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d", resp.StatusCode)
 	}
 }
 

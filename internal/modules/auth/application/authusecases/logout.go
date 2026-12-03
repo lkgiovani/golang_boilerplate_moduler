@@ -18,15 +18,22 @@ type LogoutInput struct {
 	TokenExpiresAt time.Time
 }
 
-// LogoutUseCase revokes the current access token and every refresh token of
-// the user.
+// LogoutUseCase signs the user out everywhere: the current access token,
+// every refresh token and every access token issued before now.
 type LogoutUseCase struct {
-	blacklist     authprovider.TokenBlacklist
-	refreshTokens authrepo.RefreshTokenRepository
+	blacklist authprovider.TokenBlacklist
+	revoker   sessionRevoker
 }
 
-func NewLogoutUseCase(blacklist authprovider.TokenBlacklist, refreshTokens authrepo.RefreshTokenRepository) usecase.UseCase[LogoutInput, usecase.None] {
-	return &LogoutUseCase{blacklist: blacklist, refreshTokens: refreshTokens}
+func NewLogoutUseCase(
+	tokens authprovider.TokenProvider,
+	blacklist authprovider.TokenBlacklist,
+	refreshTokens authrepo.RefreshTokenRepository,
+) usecase.UseCase[LogoutInput, usecase.None] {
+	return &LogoutUseCase{
+		blacklist: blacklist,
+		revoker:   sessionRevoker{tokens: tokens, blacklist: blacklist, refreshTokens: refreshTokens},
+	}
 }
 
 func (uc *LogoutUseCase) Execute(ctx context.Context, input LogoutInput) (usecase.None, error) {
@@ -42,8 +49,10 @@ func (uc *LogoutUseCase) Execute(ctx context.Context, input LogoutInput) (usecas
 			return usecase.None{}, authdomain.FailedToBlacklistToken()
 		}
 	}
-
-	if err := uc.refreshTokens.RevokeAllForUser(ctx, input.UserID, now); err != nil {
+	if err := uc.revoker.revokeRefreshTokens(ctx, input.UserID, now); err != nil {
+		return usecase.None{}, err
+	}
+	if err := uc.revoker.revokeAccessTokens(ctx, input.UserID, now); err != nil {
 		return usecase.None{}, err
 	}
 	return usecase.None{}, nil

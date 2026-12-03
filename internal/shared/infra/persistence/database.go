@@ -34,7 +34,9 @@ func NewDB(cfg *config.Config) (*gorm.DB, error) {
 		return nil, fmt.Errorf("database ping failed: %w", err)
 	}
 
-	if err := db.Use(tracing.NewPlugin()); err != nil {
+	// Spans keep the SQL text with placeholders only: the bound values are
+	// emails, password hashes and token hashes.
+	if err := db.Use(tracing.NewPlugin(tracing.WithoutQueryVariables())); err != nil {
 		return nil, fmt.Errorf("failed to register OTEL tracing plugin: %w", err)
 	}
 

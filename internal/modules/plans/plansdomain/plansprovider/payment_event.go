@@ -16,15 +16,22 @@ const (
 	PaymentEventSubscriptionCanceled  PaymentEventType = "subscription_canceled"
 	PaymentEventPaymentSucceeded      PaymentEventType = "payment_succeeded"
 	PaymentEventPaymentFailed         PaymentEventType = "payment_failed"
-	PaymentEventCheckoutCompleted     PaymentEventType = "checkout_completed"
-	PaymentEventUnknown               PaymentEventType = "unknown"
+	// PaymentEventCheckoutCompleted means the checkout was paid (or needs no
+	// payment). A checkout that finished with the payment still pending
+	// (e.g. a bank slip) is PaymentEventCheckoutAwaitingPayment instead.
+	PaymentEventCheckoutCompleted       PaymentEventType = "checkout_completed"
+	PaymentEventCheckoutAwaitingPayment PaymentEventType = "checkout_awaiting_payment"
+	PaymentEventUnknown                 PaymentEventType = "unknown"
 )
 
 // PaymentEvent is a webhook event after the adapter translated it: nothing
 // in it uses the gateway's own vocabulary.
 type PaymentEvent struct {
-	Type                   PaymentEventType
-	GatewayEventID         string
+	Type           PaymentEventType
+	GatewayEventID string
+	// OccurredAt is when the gateway created the event; zero when unknown.
+	// It orders events that arrive out of order.
+	OccurredAt             time.Time
 	GatewayCustomerRef     string
 	GatewaySubscriptionRef string
 	// GatewayCheckoutSessionRef identifies the checkout session an event is about.

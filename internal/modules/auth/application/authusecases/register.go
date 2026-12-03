@@ -20,15 +20,18 @@ type RegisterInput struct {
 	Client   ClientInfo
 }
 
-// RegisterUseCase creates the account, opens its first session and sends the
-// email confirmation link.
+// RegisterUseCase creates the account and sends the email confirmation link.
+// It opens the first session only when the policy does not require the
+// email to be confirmed first: otherwise whoever registers someone else's
+// address would hold a session on the account its owner later recovers.
 type RegisterUseCase struct {
 	accounts      userscontract.Accounts
 	sessions      sessionIssuer
 	verifications authrepo.VerificationTokenRepository
 	mailer        authprovider.VerificationMailer
 	tx            providers.TxManager
-	logger        providers.LoggerProvider
+	tasks         providers.BackgroundRunner
+	policy        Policy
 }
 
 func NewRegisterUseCase(
@@ -38,7 +41,8 @@ func NewRegisterUseCase(
 	verifications authrepo.VerificationTokenRepository,
 	mailer authprovider.VerificationMailer,
 	tx providers.TxManager,
-	logger providers.LoggerProvider,
+	tasks providers.BackgroundRunner,
+	policy Policy,
 ) usecase.UseCase[RegisterInput, SessionOutput] {
 	return &RegisterUseCase{
 		accounts:      accounts,
@@ -46,7 +50,8 @@ func NewRegisterUseCase(
 		verifications: verifications,
 		mailer:        mailer,
 		tx:            tx,
-		logger:        logger,
+		tasks:         tasks,
+		policy:        policy,
 	}
 }
 
@@ -73,29 +78,28 @@ func (uc *RegisterUseCase) Execute(ctx context.Context, input RegisterInput) (Se
 		if err != nil {
 			return err
 		}
+		out = SessionOutput{Account: account, PendingVerification: uc.policy.RequireEmailVerification}
 
-		tokens, err := uc.sessions.issue(ctx, account, input.Client, nil, now)
-		if err != nil {
-			return err
+		if !out.PendingVerification {
+			tokens, err := uc.sessions.issue(ctx, account, input.Client, nil, now)
+			if err != nil {
+				return err
+			}
+			out.Tokens = tokens
 		}
 
-		if err := uc.verifications.AddEmailToken(ctx, authdomain.NewEmailVerificationToken(account.ID, account.Email, confirmationToken, now)); err != nil {
-			return err
-		}
-
-		out = SessionOutput{Account: account, Tokens: tokens}
-		return nil
+		return uc.verifications.AddEmailToken(ctx, authdomain.NewEmailVerificationToken(account.ID, account.Email, confirmationToken, now))
 	})
 	if err != nil {
 		return SessionOutput{}, err
 	}
 
-	// The email goes out only after the commit; a broken SMTP must not undo
-	// the registration, so the failure is logged and swallowed.
+	// The email goes out only after the commit and off the request: a broken
+	// or slow SMTP server must neither undo nor delay the registration.
 	recipient := authprovider.Recipient{Name: out.Account.Name, Email: out.Account.Email}
-	if err := uc.mailer.SendEmailConfirmation(ctx, recipient, confirmationToken); err != nil {
-		uc.logger.WithContext(ctx).Warn("failed to send verification email", "userId", out.Account.ID, "error", err.Error())
-	}
+	uc.tasks.Go(ctx, "auth.send_email_confirmation", func(ctx context.Context) error {
+		return uc.mailer.SendEmailConfirmation(ctx, recipient, confirmationToken)
+	})
 
 	return out, nil
 }

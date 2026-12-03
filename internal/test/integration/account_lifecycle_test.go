@@ -2,29 +2,60 @@ package integration
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"regexp"
 	"testing"
+	"time"
 )
 
-// queryToken fetches the latest token value from the given token table for an email.
-func queryToken(t *testing.T, table, email string) string {
+// mailedToken waits for the newest email to the recipient with the given
+// subject and returns the token in its link. Emails are sent in the
+// background after the request returns, and the database only keeps the
+// SHA-256 of a token, so the mailbox is the only place the raw value exists.
+func mailedToken(t *testing.T, recipient, subject string) string {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs := fetchMailhogMessages(t)
+		for _, msg := range msgs.Items { // MailHog lists the newest first
+			to := msg.Content.Headers["To"]
+			subj := msg.Content.Headers["Subject"]
+			if len(to) > 0 && to[0] == recipient && len(subj) > 0 && subj[0] == subject {
+				return extractTokenFromMailhogBody(t, msg.Content.Body)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("no %q email to %s", subject, recipient)
+	return ""
+}
+
+const (
+	confirmSubject = "Confirm your email"
+	resetSubject   = "Reset your password"
+)
+
+// storedTokenHash reports whether the table holds the SHA-256 of the token,
+// and that no column holds the token itself.
+func storedTokenHash(t *testing.T, table, token string) bool {
 	t.Helper()
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
 	defer db.Close()
-
-	var token string
-	q := fmt.Sprintf("SELECT token FROM %s WHERE email = $1 ORDER BY id DESC LIMIT 1", table)
-	if err := db.QueryRow(q, email).Scan(&token); err != nil {
+	sum := sha256.Sum256([]byte(token))
+	var n int
+	q := fmt.Sprintf("SELECT count(*) FROM %s WHERE token_hash = $1", table)
+	if err := db.QueryRow(q, hex.EncodeToString(sum[:])).Scan(&n); err != nil {
 		t.Fatalf("query %s: %v", table, err)
 	}
-	return token
+	return n == 1
 }
 
 // extractTokenFromMailhogBody pulls the token= query param out of the rendered email body.
@@ -58,17 +89,24 @@ func TestConfirmEmail_Success(t *testing.T) {
 	truncateUsers(t)
 	deleteAllMailhogMessages(t)
 
-	_ = registerUser(t, "Alice", "alice-confirm@example.com", "password123")
+	_ = registerUser(t, "Alice", "alice-confirm@example.com", "s3cure-Pass-123")
 
-	// registration should have dispatched a confirmation email
-	msgs := fetchMailhogMessages(t)
-	if msgs.Total == 0 {
-		t.Fatalf("expected confirmation email, got 0 messages")
+	// registration dispatches a confirmation email
+	token := mailedToken(t, "alice-confirm@example.com", confirmSubject)
+	if !storedTokenHash(t, "email_verification_tokens", token) {
+		t.Fatal("the verification token must be stored as its SHA-256")
 	}
 
-	token := queryToken(t, "email_verification_tokens", "alice-confirm@example.com")
-	if token == "" {
-		t.Fatal("no verification token persisted")
+	// Following the link (GET) only shows a page: mail scanners that
+	// prefetch links must not confirm the address.
+	getReq, _ := http.NewRequest(http.MethodGet, "/auth/confirm-email?token="+token, nil)
+	getResp, err := request(getReq)
+	if err != nil {
+		t.Fatalf("confirm-email page: %v", err)
+	}
+	getResp.Body.Close()
+	if getResp.StatusCode != http.StatusOK || emailVerifiedForUser(t, "alice-confirm@example.com") {
+		t.Fatalf("GET must render the page (200) and change nothing, got %d", getResp.StatusCode)
 	}
 
 	body := fmt.Sprintf(`{"token":%q}`, token)
@@ -114,8 +152,8 @@ func TestConfirmEmail_AlreadyUsed(t *testing.T) {
 	truncateUsers(t)
 	deleteAllMailhogMessages(t)
 
-	_ = registerUser(t, "Bob", "bob-used@example.com", "password123")
-	token := queryToken(t, "email_verification_tokens", "bob-used@example.com")
+	_ = registerUser(t, "Bob", "bob-used@example.com", "s3cure-Pass-123")
+	token := mailedToken(t, "bob-used@example.com", confirmSubject)
 
 	body := fmt.Sprintf(`{"token":%q}`, token)
 	for i, wantStatus := range []int{http.StatusOK, http.StatusConflict} {
@@ -152,9 +190,9 @@ func TestForgotAndResetPassword_Success(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	token := queryToken(t, "password_reset_tokens", "carol-reset@example.com")
-	if token == "" {
-		t.Fatal("no reset token persisted")
+	token := mailedToken(t, "carol-reset@example.com", resetSubject)
+	if !storedTokenHash(t, "password_reset_tokens", token) {
+		t.Fatal("the reset token must be stored as its SHA-256")
 	}
 
 	// reset
@@ -174,6 +212,18 @@ func TestForgotAndResetPassword_Success(t *testing.T) {
 
 	// login with the new password must succeed
 	_ = loginUser(t, "carol-reset@example.com", "brandNewPassword456")
+
+	// the token works once
+	req, _ = http.NewRequest(http.MethodPost, "/auth/reset-password", bytes.NewBufferString(body))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = request(req)
+	if err != nil {
+		t.Fatalf("reset replay: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Fatalf("a used reset token must be refused, got %d", resp.StatusCode)
+	}
 }
 
 func TestForgotPassword_UnknownEmail_Silent(t *testing.T) {
@@ -213,7 +263,29 @@ func TestChangePassword_Success(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	_ = loginUser(t, "dave-change@example.com", "newPassword12345")
+	// Changing the password ends every session, including this one.
+	me, _ := http.NewRequest(http.MethodGet, "/api/users/me", nil)
+	me.Header.Set("Authorization", "Bearer "+reg.TokenPair.AccessToken)
+	meResp, err := request(me)
+	if err != nil {
+		t.Fatalf("me request: %v", err)
+	}
+	meResp.Body.Close()
+	if meResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("the access token issued before the change must be revoked, got %d", meResp.StatusCode)
+	}
+
+	fresh := loginUser(t, "dave-change@example.com", "newPassword12345")
+	me, _ = http.NewRequest(http.MethodGet, "/api/users/me", nil)
+	me.Header.Set("Authorization", "Bearer "+fresh.TokenPair.AccessToken)
+	meResp, err = request(me)
+	if err != nil {
+		t.Fatalf("me request: %v", err)
+	}
+	meResp.Body.Close()
+	if meResp.StatusCode != http.StatusOK {
+		t.Fatalf("a token issued after the change must work, got %d", meResp.StatusCode)
+	}
 }
 
 func TestChangePassword_WrongCurrent(t *testing.T) {
@@ -240,7 +312,7 @@ func TestGetMe_Success(t *testing.T) {
 	truncateUsers(t)
 	deleteAllMailhogMessages(t)
 
-	reg := registerUser(t, "Frank", "frank-me@example.com", "password123")
+	reg := registerUser(t, "Frank", "frank-me@example.com", "s3cure-Pass-123")
 
 	req, _ := http.NewRequest(http.MethodGet, "/api/users/me", nil)
 	req.Header.Set("Authorization", "Bearer "+reg.TokenPair.AccessToken)
@@ -276,7 +348,7 @@ func TestUpdateMe_Success(t *testing.T) {
 	truncateUsers(t)
 	deleteAllMailhogMessages(t)
 
-	reg := registerUser(t, "Grace", "grace-me@example.com", "password123")
+	reg := registerUser(t, "Grace", "grace-me@example.com", "s3cure-Pass-123")
 
 	body := `{"name":"Grace Hopper","img_url":"https://cdn.example.com/g.png"}`
 	req, _ := http.NewRequest(http.MethodPut, "/api/users/me", bytes.NewBufferString(body))
@@ -303,5 +375,59 @@ func TestUpdateMe_Success(t *testing.T) {
 	}
 }
 
-// _ keeps the import used even if extractTokenFromMailhogBody is unused
-var _ = extractTokenFromMailhogBody
+func TestUpdateMe_RejectsNonHTTPSImage(t *testing.T) {
+	truncateUsers(t)
+	reg := registerUser(t, "Heidi", "heidi-me@example.com", "s3cure-Pass-123")
+
+	for _, img := range []string{"javascript:alert(1)", "http://cdn.example.com/h.png", "data:image/png;base64,AAAA"} {
+		body := fmt.Sprintf(`{"name":"Heidi","img_url":%q}`, img)
+		req, _ := http.NewRequest(http.MethodPut, "/api/users/me", bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+reg.TokenPair.AccessToken)
+		resp, err := request(req)
+		if err != nil {
+			t.Fatalf("update-me: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("img_url %q: expected 400, got %d", img, resp.StatusCode)
+		}
+	}
+}
+
+func TestResendVerification_SameAnswerForEveryone(t *testing.T) {
+	truncateUsers(t)
+	deleteAllMailhogMessages(t)
+	_ = registerUser(t, "Ivan", "ivan-resend@example.com", "s3cure-Pass-123")
+	first := mailedToken(t, "ivan-resend@example.com", confirmSubject)
+	deleteAllMailhogMessages(t)
+
+	for _, email := range []string{"ivan-resend@example.com", "nobody-resend@example.com"} {
+		req, _ := http.NewRequest(http.MethodPost, "/auth/resend-verification", bytes.NewBufferString(fmt.Sprintf(`{"email":%q}`, email)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := request(req)
+		if err != nil {
+			t.Fatalf("resend: %v", err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("%s: expected 202, got %d", email, resp.StatusCode)
+		}
+	}
+
+	second := mailedToken(t, "ivan-resend@example.com", confirmSubject)
+	if second == first {
+		t.Fatal("a new link must be sent")
+	}
+	// The previous link no longer works.
+	req, _ := http.NewRequest(http.MethodPost, "/auth/confirm-email", bytes.NewBufferString(fmt.Sprintf(`{"token":%q}`, first)))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := request(req)
+	if err != nil {
+		t.Fatalf("confirm: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode < 400 {
+		t.Fatalf("the replaced link must be refused, got %d", resp.StatusCode)
+	}
+}

@@ -10,6 +10,7 @@ import (
 	"golang_boilerplate_module/internal/shared/infra/persistence"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // GORMSubscriptionRepository implements plansrepo.SubscriptionRepository using GORM.
@@ -49,6 +50,39 @@ func (r *GORMSubscriptionRepository) Save(ctx context.Context, sub *plansdomain.
 
 func (r *GORMSubscriptionRepository) GetByID(ctx context.Context, id int64) (*plansdomain.Subscription, error) {
 	return r.first(ctx, "plans.SubscriptionRepository.GetByID", plansdomain.SubscriptionNotFound(), "id = ?", id)
+}
+
+func (r *GORMSubscriptionRepository) LockByID(ctx context.Context, id int64) (sub *plansdomain.Subscription, err error) {
+	ctx, end := persistence.Trace(ctx, "plans.SubscriptionRepository.LockByID")
+	defer end(&err)
+
+	var model subscriptionModel
+	dbErr := persistence.Conn(ctx, r.db).Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", id).First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+		return nil, plansdomain.SubscriptionNotFound()
+	}
+	if dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "Subscription")
+	}
+	return subscriptionToDomain(&model), nil
+}
+
+func (r *GORMSubscriptionRepository) GetPendingByUserID(ctx context.Context, userID int64) (sub *plansdomain.Subscription, err error) {
+	ctx, end := persistence.Trace(ctx, "plans.SubscriptionRepository.GetPendingByUserID")
+	defer end(&err)
+
+	var model subscriptionModel
+	dbErr := persistence.Conn(ctx, r.db).
+		Where("user_id = ? AND status = ?", userID, string(plansdomain.StatusIncomplete)).
+		Order("created_at DESC").
+		First(&model).Error
+	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
+		return nil, plansdomain.SubscriptionNotFound()
+	}
+	if dbErr != nil {
+		return nil, persistence.FromGORM(dbErr, "Subscription")
+	}
+	return subscriptionToDomain(&model), nil
 }
 
 func (r *GORMSubscriptionRepository) GetActiveByUserID(ctx context.Context, userID int64) (*plansdomain.Subscription, error) {

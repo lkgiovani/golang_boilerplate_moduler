@@ -3,6 +3,7 @@ package authpersistence
 import (
 	"context"
 	"errors"
+	"time"
 
 	"golang_boilerplate_module/internal/modules/auth/authdomain"
 	"golang_boilerplate_module/internal/modules/auth/authdomain/authrepo"
@@ -33,14 +34,14 @@ func (r *GORMVerificationTokenRepository) AddEmailToken(ctx context.Context, tok
 	return nil
 }
 
-func (r *GORMVerificationTokenRepository) LockEmailToken(ctx context.Context, token string) (found *authdomain.EmailVerificationToken, err error) {
+func (r *GORMVerificationTokenRepository) LockEmailToken(ctx context.Context, tokenHash string) (found *authdomain.EmailVerificationToken, err error) {
 	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.LockEmailToken")
 	defer end(&err)
 
 	var model emailVerificationTokenModel
 	dbErr := persistence.Conn(ctx, r.db).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("token = ?", token).
+		Where("token_hash = ?", tokenHash).
 		First(&model).Error
 	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, authdomain.EmailVerificationTokenNotFound()
@@ -76,14 +77,14 @@ func (r *GORMVerificationTokenRepository) AddPasswordResetToken(ctx context.Cont
 	return nil
 }
 
-func (r *GORMVerificationTokenRepository) LockPasswordResetToken(ctx context.Context, token string) (found *authdomain.PasswordResetToken, err error) {
+func (r *GORMVerificationTokenRepository) LockPasswordResetToken(ctx context.Context, tokenHash string) (found *authdomain.PasswordResetToken, err error) {
 	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.LockPasswordResetToken")
 	defer end(&err)
 
 	var model passwordResetTokenModel
 	dbErr := persistence.Conn(ctx, r.db).
 		Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("token = ?", token).
+		Where("token_hash = ?", tokenHash).
 		First(&model).Error
 	if errors.Is(dbErr, gorm.ErrRecordNotFound) {
 		return nil, authdomain.PasswordResetTokenNotFound()
@@ -105,6 +106,34 @@ func (r *GORMVerificationTokenRepository) SavePasswordResetToken(ctx context.Con
 	}
 	if result.RowsAffected == 0 {
 		return authdomain.PasswordResetTokenNotFound()
+	}
+	return nil
+}
+
+func (r *GORMVerificationTokenRepository) InvalidateEmailTokens(ctx context.Context, userID int64, at time.Time) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.InvalidateEmailTokens")
+	defer end(&err)
+
+	dbErr := persistence.Conn(ctx, r.db).
+		Model(&emailVerificationTokenModel{}).
+		Where("user_id = ? AND used = FALSE", userID).
+		Update("used", true).Error
+	if dbErr != nil {
+		return wrapInternal(dbErr, verificationRepo, "InvalidateEmailTokens")
+	}
+	return nil
+}
+
+func (r *GORMVerificationTokenRepository) InvalidatePasswordResetTokens(ctx context.Context, userID int64, at time.Time) (err error) {
+	ctx, end := persistence.Trace(ctx, "auth.VerificationTokenRepository.InvalidatePasswordResetTokens")
+	defer end(&err)
+
+	dbErr := persistence.Conn(ctx, r.db).
+		Model(&passwordResetTokenModel{}).
+		Where("user_id = ? AND used = FALSE", userID).
+		Updates(map[string]any{"used": true, "used_at": at}).Error
+	if dbErr != nil {
+		return wrapInternal(dbErr, verificationRepo, "InvalidatePasswordResetTokens")
 	}
 	return nil
 }

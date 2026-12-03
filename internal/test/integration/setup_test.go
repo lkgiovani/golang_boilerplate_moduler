@@ -63,7 +63,7 @@ func TestMain(m *testing.M) {
 		panic("postgres connection string: " + err.Error())
 	}
 
-	redisContainer, err := tcredis.Run(ctx, "redis:7-alpine")
+	redisContainer, err := tcredis.Run(ctx, "redis:7.4-alpine")
 	if err != nil {
 		panic("start redis: " + err.Error())
 	}
@@ -76,7 +76,7 @@ func TestMain(m *testing.M) {
 
 	mailhogContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
 		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        "mailhog/mailhog:latest",
+			Image:        "mailhog/mailhog:v1.0.1",
 			ExposedPorts: []string{"1025/tcp", "8025/tcp"},
 			WaitingFor:   wait.ForListeningPort("8025/tcp").WithStartupTimeout(30 * time.Second),
 		},
@@ -118,14 +118,29 @@ func TestMain(m *testing.M) {
 	os.Setenv("SMTP_PASSWORD", "")
 	os.Setenv("EMAIL_FROM", "noreply@example.com")
 	os.Setenv("EMAIL_FROM_NAME", "SaaS Boilerplate")
-	os.Setenv("JWT_ACCESS_SECRET", "test-access-secret-32-characters!")
-	os.Setenv("JWT_REFRESH_SECRET", "test-refresh-secret-32-characters")
+	// Random-looking values: the config refuses short or sample secrets.
+	os.Setenv("JWT_ACCESS_SECRET", "Xq7vN2mK9pL4rT8wZ1cB6hJ3yF5dG0sA-access")
+	os.Setenv("JWT_REFRESH_SECRET", "Rf3kW8nQ1zM6tY9uE2vC5xP7bH0jL4gS-refresh")
 	os.Setenv("JWT_ACCESS_EXPIRY_MIN", "15")
 	os.Setenv("JWT_REFRESH_EXPIRY_DAYS", "7")
 	os.Setenv("JWT_ISSUER", "saas-boilerplate-test")
 	os.Setenv("STRIPE_SECRET_KEY", "sk_test_fake_for_integration_tests")
 	os.Setenv("STRIPE_WEBHOOK_SECRET", "whsec_fake_for_integration_tests")
 	os.Setenv("PAYMENT_GATEWAY", "stripe")
+	// The containers listen in plaintext on localhost.
+	os.Setenv("DATABASE_SSLMODE", "disable")
+	os.Setenv("REDIS_REQUIRE_TLS", "false")
+	os.Setenv("SMTP_REQUIRE_TLS", "false")
+	// Most tests log in right after registering; the verification flow is
+	// covered by tests that turn the requirement on through the use case.
+	os.Setenv("REQUIRE_EMAIL_VERIFICATION", "false")
+	// The suite sends many requests from one address.
+	os.Setenv("RATE_LIMIT_GLOBAL_MAX", "100000")
+	os.Setenv("RATE_LIMIT_AUTH_MAX", "100000")
+	os.Setenv("RATE_LIMIT_ACCOUNT_MAX", "100000")
+	os.Setenv("APP_BASE_URL", "http://localhost:3000")
+	os.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example.com")
+	os.Setenv("ALLOWED_RETURN_ORIGINS", "https://example.com,https://app.example.com,http://localhost,http://x")
 
 	app := fxtest.New(
 		&testing.T{},
@@ -196,6 +211,11 @@ func truncateUsers(t *testing.T) {
 }
 
 func request(req *http.Request) (*http.Response, error) {
+	// http.NewRequest with a bare path leaves Host empty; fasthttp rejects
+	// a request without one.
+	if req.Host == "" {
+		req.Host = "localhost"
+	}
 	return fiberApp.Test(req, 10_000)
 }
 
@@ -215,7 +235,7 @@ func truncatePlans(t *testing.T) {
 func createAdminToken(t *testing.T) string {
 	t.Helper()
 
-	reg := registerUser(t, "Admin User", "admin@example.com", "password123")
+	reg := registerUser(t, "Admin User", "admin@example.com", "s3cure-Pass-123")
 
 	db, err := sql.Open("postgres", dbURL)
 	if err != nil {
@@ -227,7 +247,7 @@ func createAdminToken(t *testing.T) string {
 		t.Fatalf("set admin: %v", err)
 	}
 
-	login := loginUser(t, "admin@example.com", "password123")
+	login := loginUser(t, "admin@example.com", "s3cure-Pass-123")
 	return login.TokenPair.AccessToken
 }
 
@@ -235,8 +255,8 @@ func createAdminToken(t *testing.T) string {
 func createUserToken(t *testing.T, email string) (string, int64) {
 	t.Helper()
 
-	reg := registerUser(t, "Regular User", email, "password123")
-	login := loginUser(t, email, "password123")
+	reg := registerUser(t, "Regular User", email, "s3cure-Pass-123")
+	login := loginUser(t, email, "s3cure-Pass-123")
 	return login.TokenPair.AccessToken, reg.User.ID
 }
 
@@ -317,19 +337,36 @@ func promoteToAdmin(t *testing.T, userID int64) {
 }
 
 var (
-	sharedAdminOnce   sync.Once
+	sharedAdminMu     sync.Mutex
 	sharedAdminAccess string
 )
 
 // sharedAdminToken returns an admin access token for tests that only need
-// "some administrator". The token stays valid after the users table is
-// truncated, so it is created once.
+// "some administrator". Admin rights are read from the database on every
+// request, so the account must still exist: it is created again after the
+// users table was truncated.
 func sharedAdminToken(t *testing.T) string {
 	t.Helper()
-	sharedAdminOnce.Do(func() {
-		reg := registerUser(t, "Shared Admin", "shared-admin@example.com", "password123")
+	sharedAdminMu.Lock()
+	defer sharedAdminMu.Unlock()
+
+	const email = "shared-admin@example.com"
+	db, err := sql.Open("postgres", dbURL)
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	var exists bool
+	if err := db.QueryRow("SELECT EXISTS (SELECT 1 FROM users WHERE email = $1 AND admin)", email).Scan(&exists); err != nil {
+		t.Fatalf("look up shared admin: %v", err)
+	}
+	if !exists || sharedAdminAccess == "" {
+		if _, err := db.Exec("DELETE FROM users WHERE email = $1", email); err != nil {
+			t.Fatalf("reset shared admin: %v", err)
+		}
+		reg := registerUser(t, "Shared Admin", email, "s3cure-Pass-123")
 		promoteToAdmin(t, reg.User.ID)
-		sharedAdminAccess = loginUser(t, "shared-admin@example.com", "password123").TokenPair.AccessToken
-	})
+		sharedAdminAccess = loginUser(t, email, "s3cure-Pass-123").TokenPair.AccessToken
+	}
 	return sharedAdminAccess
 }

@@ -2,6 +2,7 @@ package stripe
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"golang_boilerplate_module/internal/config"
@@ -9,6 +10,7 @@ import (
 
 	stripe "github.com/stripe/stripe-go/v82"
 	billingportal "github.com/stripe/stripe-go/v82/billingportal/session"
+	"github.com/stripe/stripe-go/v82/charge"
 	"github.com/stripe/stripe-go/v82/checkout/session"
 	"github.com/stripe/stripe-go/v82/customer"
 	"github.com/stripe/stripe-go/v82/paymentmethod"
@@ -82,8 +84,15 @@ func (g *StripeGateway) CancelSubscription(ctx context.Context, subscriptionID s
 	return err
 }
 
+// errNoWebhookSecret: with an empty secret the signature is an HMAC under an
+// empty key, which anyone can compute.
+var errNoWebhookSecret = errors.New("stripe webhook secret is not configured")
+
 // ParseEvent verifies the signature and translates the Stripe event to a canonical PaymentEvent.
 func (g *StripeGateway) ParseEvent(payload []byte, signature string) (*plansprovider.PaymentEvent, error) {
+	if g.webhookSecret == "" {
+		return nil, errNoWebhookSecret
+	}
 	evt, err := webhook.ConstructEvent(payload, signature, g.webhookSecret)
 	if err != nil {
 		return nil, err
@@ -133,10 +142,22 @@ func (g *StripeGateway) UpdatePaymentMethod(ctx context.Context, input plansprov
 	return err
 }
 
-// RefundPayment issues a refund on the given charge.
+// RefundPayment issues a refund on the given charge, after checking that the
+// charge was paid by input.CustomerID.
 func (g *StripeGateway) RefundPayment(ctx context.Context, input plansprovider.RefundInput) (*plansprovider.RefundResult, error) {
+	ch, err := charge.Get(input.ChargeID, nil)
+	if err != nil {
+		return nil, err
+	}
+	if input.CustomerID == "" || ch.Customer == nil || ch.Customer.ID != input.CustomerID {
+		return nil, plansprovider.ErrChargeNotOwned
+	}
+
 	params := &stripe.RefundParams{
 		Charge: stripe.String(input.ChargeID),
+	}
+	if input.IdempotencyKey != "" {
+		params.SetIdempotencyKey(input.IdempotencyKey)
 	}
 	if input.AmountCents != nil {
 		params.Amount = stripe.Int64(*input.AmountCents)

@@ -2,6 +2,7 @@ package plansusecases_test
 
 import (
 	"context"
+	"time"
 
 	paymentmock "golang_boilerplate_module/internal/modules/payments/infra/mock"
 	"golang_boilerplate_module/internal/modules/plans/plansdomain"
@@ -17,6 +18,9 @@ type fakeSubscriptions struct {
 	rows    []*plansdomain.Subscription
 	nextID  int64
 	saveErr error
+	// createdAt stamps rows added without one (zero = leave it zero).
+	createdAt time.Time
+	locks     int
 }
 
 func (f *fakeSubscriptions) withID(sub *plansdomain.Subscription) *plansdomain.Subscription {
@@ -25,7 +29,21 @@ func (f *fakeSubscriptions) withID(sub *plansdomain.Subscription) *plansdomain.S
 		f.nextID++
 		s.ID = f.nextID
 	}
+	if s.CreatedAt.IsZero() {
+		s.CreatedAt = f.createdAt
+	}
 	return plansdomain.RestoreSubscription(s)
+}
+
+func (f *fakeSubscriptions) LockByID(ctx context.Context, id int64) (*plansdomain.Subscription, error) {
+	f.locks++
+	return f.GetByID(ctx, id)
+}
+
+func (f *fakeSubscriptions) GetPendingByUserID(_ context.Context, userID int64) (*plansdomain.Subscription, error) {
+	return f.find(func(s plansdomain.SubscriptionSnapshot) bool {
+		return s.UserID == userID && s.Status == plansdomain.StatusIncomplete
+	})
 }
 
 func (f *fakeSubscriptions) seed(sub *plansdomain.Subscription) *plansdomain.Subscription {
@@ -99,7 +117,8 @@ func (f *fakePlans) Save(_ context.Context, p *plansdomain.Plan) (*plansdomain.P
 	f.plan = p
 	return p, nil
 }
-func (f *fakePlans) GetByID(context.Context, int64) (*plansdomain.Plan, error) { return f.get() }
+func (f *fakePlans) GetByID(context.Context, int64) (*plansdomain.Plan, error)  { return f.get() }
+func (f *fakePlans) LockByID(context.Context, int64) (*plansdomain.Plan, error) { return f.get() }
 func (f *fakePlans) GetBySlug(context.Context, string) (*plansdomain.Plan, error) {
 	return f.get()
 }

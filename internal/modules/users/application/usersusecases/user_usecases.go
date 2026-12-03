@@ -43,7 +43,7 @@ func (uc *CreateUserUseCase) Execute(ctx context.Context, input CreateUserInput)
 	if err != nil {
 		return UserOutput{}, err
 	}
-	if err := ensureEmailAvailable(ctx, uc.users, input.Email); err != nil {
+	if err := ensureEmailAvailable(ctx, uc.users, user.Email()); err != nil {
 		return UserOutput{}, err
 	}
 	created, err := uc.users.Add(ctx, user)

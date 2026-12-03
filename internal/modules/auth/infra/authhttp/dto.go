@@ -29,7 +29,7 @@ type refreshRequest struct {
 }
 
 type confirmEmailRequest struct {
-	Token string `json:"token"`
+	Token string `json:"token" form:"token"`
 }
 
 type forgotPasswordRequest struct {
@@ -72,6 +72,11 @@ type tokenPairResponse struct {
 type sessionResponse struct {
 	User      userResponse      `json:"user"`
 	TokenPair tokenPairResponse `json:"token_pair"`
+}
+
+type pendingVerificationResponse struct {
+	User    userResponse `json:"user"`
+	Message string       `json:"message"`
 }
 
 type refreshResponse struct {

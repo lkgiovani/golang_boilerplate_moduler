@@ -39,9 +39,9 @@ func decodeErrorBody(t *testing.T, resp *http.Response) errorResponseBody {
 func TestErrorsHTTP_Auth_DuplicateEmail(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Dup User", "errhttp-auth-dup@example.com", "password123")
+	_ = registerUser(t, "Dup User", "errhttp-auth-dup@example.com", "s3cure-Pass-123")
 
-	body := `{"name":"Another","email":"errhttp-auth-dup@example.com","password":"password123"}`
+	body := `{"name":"Another","email":"errhttp-auth-dup@example.com","password":"s3cure-Pass-123"}`
 	req, _ := http.NewRequest(http.MethodPost, "/auth/register", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := request(req)
@@ -60,8 +60,10 @@ func TestErrorsHTTP_Auth_DuplicateEmail(t *testing.T) {
 	if eb.Error != "Conflict" {
 		t.Errorf("body.error = %q, want %q", eb.Error, "Conflict")
 	}
-	if !strings.Contains(eb.Message, "errhttp-auth-dup@example.com") {
-		t.Errorf("body.message should mention the conflicting email, got %q", eb.Message)
+	// The message must not echo the address: errors end up in logs and
+	// traces, and the address is personal data.
+	if strings.Contains(eb.Message, "errhttp-auth-dup@example.com") {
+		t.Errorf("body.message must not contain the email, got %q", eb.Message)
 	}
 }
 
@@ -92,7 +94,7 @@ func TestErrorsHTTP_Auth_MissingCredentials(t *testing.T) {
 func TestErrorsHTTP_Auth_InvalidCredentials(t *testing.T) {
 	t.Cleanup(func() { truncateUsers(t) })
 
-	_ = registerUser(t, "Alice", "errhttp-auth-login@example.com", "password123")
+	_ = registerUser(t, "Alice", "errhttp-auth-login@example.com", "s3cure-Pass-123")
 
 	body := `{"email":"errhttp-auth-login@example.com","password":"wrongpassword"}`
 	req, _ := http.NewRequest(http.MethodPost, "/auth/login", bytes.NewBufferString(body))

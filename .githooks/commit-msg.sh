@@ -4,13 +4,12 @@ echo "Checking commit message format..."
 
 # Get the commit message from the file
 commit_msg_file=$1
-commit_msg=$(cat "$commit_msg_file")
 
 # Get the first line of the commit message
-first_line=$(echo "$commit_msg" | head -n 1)
+first_line=$(head -n 1 -- "$commit_msg_file")
 
 # For debugging
-echo "Commit message first line: '$first_line'"
+printf "Commit message first line: '%s'\n" "$first_line"
 
 # Define the conventional commit format regex
 # Format: type(scope): description
@@ -26,7 +25,7 @@ if ! [[ "$first_line" =~ $conventional_format ]]; then
 fi
 
 # Extract the keyword for emoji
-KEYWORD=$(echo "$first_line" | awk '{print $1}' | sed -e 's/://')
+KEYWORD=${first_line%%:*}
 
 # Add emoji based on commit type
 case $KEYWORD in
@@ -70,12 +69,17 @@ esac
 
 # Only add emoji if one was selected
 if [ -n "$EMOJI" ]; then
-  # Prepend emoji to the first line
-  new_first_line="$EMOJI $first_line"
-  # Replace the first line in the commit message
-  new_commit_msg=$(echo "$commit_msg" | sed "1s/.*/$new_first_line/")
-  # Write the new commit message back to the file
-  echo "$new_commit_msg" > "$commit_msg_file"
+  # Rewrite the file as data: emoji + first line, then the rest unchanged.
+  # The message is never put inside a sed/awk program, so characters such
+  # as "/", "&" or a newline in it cannot change what the hook does.
+  tmp_file=$(mktemp) || exit 1
+  {
+    printf '%s %s\n' "$EMOJI" "$first_line"
+    tail -n +2 -- "$commit_msg_file"
+  } > "$tmp_file" && cat -- "$tmp_file" > "$commit_msg_file"
+  status=$?
+  rm -f -- "$tmp_file"
+  [ $status -eq 0 ] || exit 1
 fi
 
 echo "[PASS] Commit message format is valid."

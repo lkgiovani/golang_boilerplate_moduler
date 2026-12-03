@@ -1,6 +1,7 @@
 package plans
 
 import (
+	"golang_boilerplate_module/internal/config"
 	"golang_boilerplate_module/internal/modules/plans/application/plansusecases"
 	"golang_boilerplate_module/internal/modules/plans/infra/planshttp"
 	"golang_boilerplate_module/internal/modules/plans/infra/planspersistence"
@@ -19,6 +20,7 @@ var Module = fx.Module("plans",
 		planshttp.NewPlansController,
 		planshttp.NewWebhookController,
 		planshttp.NewFeatureGateMiddleware,
+		newReturnURLPolicy,
 	),
 	wiring.UseCase[plansusecases.CreatePlanInput, plansusecases.PlanOutput]("plans.create_plan", plansusecases.NewCreatePlanUseCase),
 	wiring.UseCase[plansusecases.UpdatePlanInput, plansusecases.PlanOutput]("plans.update_plan", plansusecases.NewUpdatePlanUseCase),
@@ -36,3 +38,9 @@ var Module = fx.Module("plans",
 	wiring.UseCase[plansusecases.HandleWebhookInput, usecase.None]("plans.handle_webhook", plansusecases.NewHandleWebhookUseCase),
 	fx.Invoke(planshttp.RegisterRoutes),
 )
+
+// newReturnURLPolicy hands ALLOWED_RETURN_ORIGINS to the use cases, which
+// must not read the configuration themselves.
+func newReturnURLPolicy(cfg *config.Config) plansusecases.ReturnURLPolicy {
+	return plansusecases.ReturnURLPolicy{AllowedOrigins: cfg.PaymentGateway.AllowedReturnOrigins}
+}

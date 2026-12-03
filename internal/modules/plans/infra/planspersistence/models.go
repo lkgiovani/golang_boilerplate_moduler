@@ -75,6 +75,7 @@ type subscriptionModel struct {
 	CancelAtPeriodEnd        bool
 	CanceledAt               *time.Time
 	TrialEnd                 *time.Time
+	LastEventAt              *time.Time
 	CreatedAt                time.Time
 	UpdatedAt                sql.NullTime
 }
@@ -89,7 +90,7 @@ func subscriptionToModel(sub *plansdomain.Subscription) *subscriptionModel {
 		GatewayCheckoutSessionID: s.CheckoutSessionID,
 		GatewayName:              s.GatewayName, CurrentPeriodStart: s.CurrentPeriodStart, CurrentPeriodEnd: s.CurrentPeriodEnd,
 		CancelAtPeriodEnd: s.CancelAtPeriodEnd, CanceledAt: s.CanceledAt, TrialEnd: s.TrialEnd,
-		CreatedAt: s.CreatedAt, UpdatedAt: ptrToNullTime(s.UpdatedAt),
+		LastEventAt: s.LastEventAt, CreatedAt: s.CreatedAt, UpdatedAt: ptrToNullTime(s.UpdatedAt),
 	}
 }
 
@@ -100,7 +101,7 @@ func subscriptionToDomain(m *subscriptionModel) *plansdomain.Subscription {
 		CheckoutSessionID: m.GatewayCheckoutSessionID,
 		GatewayName:       m.GatewayName, CurrentPeriodStart: m.CurrentPeriodStart, CurrentPeriodEnd: m.CurrentPeriodEnd,
 		CancelAtPeriodEnd: m.CancelAtPeriodEnd, CanceledAt: m.CanceledAt, TrialEnd: m.TrialEnd,
-		CreatedAt: m.CreatedAt, UpdatedAt: nullTimeToPtr(m.UpdatedAt),
+		LastEventAt: m.LastEventAt, CreatedAt: m.CreatedAt, UpdatedAt: nullTimeToPtr(m.UpdatedAt),
 	})
 }
 

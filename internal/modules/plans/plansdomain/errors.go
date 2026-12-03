@@ -33,6 +33,22 @@ func AlreadySubscribed() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "user already has an active subscription")
 }
 
+func CheckoutInProgress() *errs.Error {
+	return errs.Errorf(errs.ECONFLICT, "a checkout is already in progress for this user")
+}
+
+func ReturnURLNotAllowed() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "return URL must be an absolute URL on an allowed origin")
+}
+
+func ChargeNotInSubscription() *errs.Error {
+	return errs.Errorf(errs.EFORBIDDEN, "the charge does not belong to this subscription")
+}
+
+func MissingChargeID() *errs.Error {
+	return errs.Errorf(errs.EBADREQUEST, "charge_id is required")
+}
+
 func MissingGatewayPrice() *errs.Error {
 	return errs.Errorf(errs.EBADREQUEST, "plan has no gateway price configured")
 }
@@ -135,6 +151,10 @@ func FailedToUpdatePaymentMethod() *errs.Error {
 
 func FailedToCreatePortalSession() *errs.Error {
 	return reportable(errs.Errorf(errs.EINTERNAL, "failed to create billing portal session"))
+}
+
+func FailedToCancelSubscription() *errs.Error {
+	return reportable(errs.Errorf(errs.EUNAVAILABLE, "failed to cancel the subscription at the payment gateway"))
 }
 
 func FailedToRefundPayment() *errs.Error {

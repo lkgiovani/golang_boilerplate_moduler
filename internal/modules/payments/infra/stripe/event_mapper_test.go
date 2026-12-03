@@ -15,7 +15,8 @@ func TestMapEvent_StripeToCanonical(t *testing.T) {
 		stripeType string
 		want       plansprovider.PaymentEventType
 	}{
-		{"checkout.session.completed", plansprovider.PaymentEventCheckoutCompleted},
+		// Without payment_status a checkout is not known to be paid.
+		{"checkout.session.completed", plansprovider.PaymentEventCheckoutAwaitingPayment},
 		{"invoice.paid", plansprovider.PaymentEventPaymentSucceeded},
 		{"invoice.payment_failed", plansprovider.PaymentEventPaymentFailed},
 		{"customer.subscription.updated", plansprovider.PaymentEventSubscriptionUpdated},
@@ -83,5 +84,60 @@ func TestMapEvent_SubscriptionUpdatedCarriesLocalStatus(t *testing.T) {
 	}
 	if pe.Status != plansdomain.StatusPastDue || !pe.CancelAtPeriodEnd || pe.GatewaySubscriptionRef != "sub_1" {
 		t.Fatalf("unexpected canonical event: %+v", pe)
+	}
+}
+
+func TestMapEvent_CheckoutActivatesOnlyWhenPaid(t *testing.T) {
+	cases := map[string]plansprovider.PaymentEventType{
+		"paid":                plansprovider.PaymentEventCheckoutCompleted,
+		"no_payment_required": plansprovider.PaymentEventCheckoutCompleted,
+		"unpaid":              plansprovider.PaymentEventCheckoutAwaitingPayment,
+	}
+	for _, stripeType := range []string{"checkout.session.completed", "checkout.session.async_payment_succeeded"} {
+		for status, want := range cases {
+			evt := stripelib.Event{
+				ID:   "evt_1",
+				Type: stripelib.EventType(stripeType),
+				Data: &stripelib.EventData{Raw: json.RawMessage(`{"id":"cs_1","customer":"cus_1","subscription":"sub_1","payment_status":"` + status + `"}`)},
+			}
+			pe, err := mapEvent([]byte(`{}`), evt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pe.Type != want {
+				t.Errorf("%s with payment_status=%s: got %q, want %q", stripeType, status, pe.Type, want)
+			}
+			if pe.GatewayCheckoutSessionRef != "cs_1" || pe.GatewayCustomerRef != "cus_1" || pe.GatewaySubscriptionRef != "sub_1" {
+				t.Errorf("references not mapped: %+v", pe)
+			}
+		}
+	}
+}
+
+func TestMapEvent_CarriesEventTime(t *testing.T) {
+	evt := stripelib.Event{ID: "evt_1", Type: "customer.subscription.deleted", Created: 1_700_000_000,
+		Data: &stripelib.EventData{Raw: json.RawMessage(`{"id":"sub_1"}`)}}
+	pe, _ := mapEvent([]byte(`{}`), evt)
+	if pe.OccurredAt.Unix() != 1_700_000_000 {
+		t.Errorf("OccurredAt = %v, want the event creation time", pe.OccurredAt)
+	}
+}
+
+// API version 2025-08-27.basil (pinned by stripe-go v82) moved the
+// subscription of an invoice to parent.subscription_details.
+func TestMapEvent_InvoiceSubscriptionFromParent(t *testing.T) {
+	payloads := map[string]string{
+		"basil string":   `{"parent":{"type":"subscription_details","subscription_details":{"subscription":"sub_new"}}}`,
+		"basil expanded": `{"parent":{"subscription_details":{"subscription":{"id":"sub_new","object":"subscription"}}}}`,
+		"legacy":         `{"subscription":"sub_new"}`,
+	}
+	for name, payload := range payloads {
+		for _, stripeType := range []string{"invoice.paid", "invoice.payment_failed"} {
+			evt := stripelib.Event{ID: "evt_1", Type: stripelib.EventType(stripeType), Data: &stripelib.EventData{Raw: json.RawMessage(payload)}}
+			pe, _ := mapEvent([]byte(`{}`), evt)
+			if pe.GatewaySubscriptionRef != "sub_new" {
+				t.Errorf("%s / %s: subscription = %q, want sub_new", name, stripeType, pe.GatewaySubscriptionRef)
+			}
+		}
 	}
 }
